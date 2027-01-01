@@ -102,6 +102,7 @@ static void expect_no_restore(xfContext* xfc, xfAppWindow* candidate, xfAppWindo
 		xf_ime_server_event(xfc, candidate, XF_IME_PAINT);
 		expect_masked(xfc, candidate);
 	}
+	xf_ime_key(xfc, 999, XK_p, 0);
 	xf_ime_server_event(xfc, candidate, XF_IME_SHOW);
 	xf_ime_server_event(xfc, candidate, XF_IME_VISIBLE);
 	xf_ime_server_event(xfc, candidate, XF_IME_RESIZE);
@@ -215,6 +216,8 @@ int main(void)
 	xf_ime_server_event(&xfc, &popup, XF_IME_VISIBLE);
 	expect_masked(&xfc, &popup);
 	xf_ime_external(&xfc, FALSE);
+	expect_masked(&xfc, &popup);
+	xf_ime_server_event(&xfc, &popup, XF_IME_PAINT);
 	expect_masked(&xfc, &popup);
 	xf_ime_server_event(&xfc, &popup, XF_IME_EMPTY);
 	CHECK(!emptyInput && opacitySet && opacity == 0xabcdef01 && !popup.ime.masked &&

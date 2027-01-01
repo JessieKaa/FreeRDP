@@ -331,7 +331,7 @@ struct xf_context
 	BOOL railplusImeExternal;
 	Window railplusImeDismissed; /* candidate hidden locally pending next composition */
 	xfImePhase railplusImePhase;
-	BOOL railplusImeReturnRestore; /* remote evidence accepted while external */
+	Window railplusImeTarget; /* main window that owned the selection */
 	Atom railplusImeOpacity;
 	Atom railplusImeCompositor;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */

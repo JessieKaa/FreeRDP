@@ -745,7 +745,8 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 
 		/* A reused IME strip can legitimately change width several times a second. */
 		imeResized = xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle &&
-		             newH == 45 && newW >= 90 && newW <= (UINT32)WidthOfScreen(xfc->screen) &&
+		             xfc->screen && newH == 45 && newW >= 90 &&
+		             newW <= (UINT32)WidthOfScreen(xfc->screen) &&
 		             newW != appWindow->windowWidth;
 		if ((degenerate && hadSane) || (burst && !imeResized))
 		{
@@ -960,6 +961,12 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 	/* A hide/empty region takes precedence over a resize in the same order. */
 	if (xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle)
 	{
+		if (xf_railplus_focus_diag(xfc) &&
+		    (fieldFlags & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_VISIBILITY | WINDOW_ORDER_FIELD_WND_SIZE)))
+			WLog_Print(xfc->log, WLOG_INFO, "RAILPLUS_IME id=%" PRIu32 " flags=%08" PRIx32
+			           " show=%" PRIu32 " regions=%" PRIu32 " resized=%d",
+			           xf_railplus_focus_app_id(xfc, appWindow), fieldFlags, appWindow->showState,
+			           appWindow->numVisibilityRects, imeResized);
 		if ((fieldFlags & WINDOW_ORDER_FIELD_SHOW) && appWindow->showState == WINDOW_HIDE)
 			xf_ime_server_event(xfc, appWindow, XF_IME_HIDE);
 		else if ((fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY) && !appWindow->numVisibilityRects &&
@@ -2223,7 +2230,26 @@ xf_rail_monitored_desktop(WINPR_ATTR_UNUSED rdpContext* context,
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER)
 	{
 		if (xf_railplus_focus_diag(xfc))
+		{
 			xf_railplus_focus_log(xfc, "ZOrder count=%" PRIu32, monitoredDesktop->numWindowIds);
+			if (xfc->railplusImeDismissed && monitoredDesktop->windowIds)
+			{
+				xfAppWindow* ime = xf_AppWindowFromX11Window(xfc, xfc->railplusImeDismissed, FALSE);
+				if (ime)
+				{
+					int rank = -1;
+					for (UINT32 i = 0; i < monitoredDesktop->numWindowIds; i++)
+						if (monitoredDesktop->windowIds[i] == ime->windowId)
+						{
+							rank = (int)i;
+							break;
+						}
+					WLog_Print(xfc->log, WLOG_INFO, "RAILPLUS_IME id=%" PRIu32 " zrank=%d",
+					           xf_railplus_focus_app_id(xfc, ime), rank);
+					xf_rail_return_window(ime, FALSE, FALSE);
+				}
+			}
+		}
 		WLog_Print(xfc->log, WLOG_WARN, "TODO: implement WINDOW_ORDER_FIELD_DESKTOP_ZORDER");
 	}
 	if (orderInfo->fieldFlags & ~mask)

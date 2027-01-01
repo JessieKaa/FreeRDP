@@ -35,7 +35,10 @@ static void set_phase(xfContext* xfc, xfImePhase phase, const char* reason)
 		return;
 	xfc->railplusImePhase = phase;
 	if (phase == XF_IME_PHASE_PLAIN)
-		xfc->railplusImeReturnRestore = FALSE;
+	{
+		xfc->railplusImeTarget = None;
+		xfc->railplusImeDismissed = None;
+	}
 	WLog_Print(xfc->log, WLOG_INFO, "RAILPLUS_IME phase %s->%s (%s)", phase_name(previous),
 	           phase_name(phase), reason);
 }
@@ -47,7 +50,7 @@ void xf_ime_reset(xfContext* xfc)
 	xfc->railplusImeExternal = FALSE;
 	xfc->railplusImeDismissed = None;
 	xfc->railplusImePhase = XF_IME_PHASE_PLAIN;
-	xfc->railplusImeReturnRestore = FALSE;
+	xfc->railplusImeTarget = None;
 	xfc->railplusImeOpacity = None;
 	xfc->railplusImeCompositor = None;
 }
@@ -148,13 +151,8 @@ static void mask(xfContext* xfc, xfAppWindow* w)
 
 void xf_ime_restore(xfContext* xfc, xfAppWindow* w)
 {
-	if (xfc->railplusImeDismissed == w->handle ||
-	    (xfc->railplusImePhase != XF_IME_PHASE_PLAIN && w->ime.masked))
-	{
-		if (xfc->railplusImeDismissed == w->handle)
-			xfc->railplusImeDismissed = None;
+	if (w->handle && xfc->railplusImeDismissed == w->handle)
 		set_phase(xfc, XF_IME_PHASE_PLAIN, "lifecycle restore");
-	}
 #ifdef WITH_XEXT
 	if (w->ime.masked && w->handle && xfc->display)
 	{
@@ -267,6 +265,7 @@ static void selection(xfContext* xfc, Window target, BOOL mouse)
 				mask(xfc, s.popup);
 				if (s.popup->ime.masked)
 				{
+					xfc->railplusImeTarget = check.main->handle;
 					xfc->railplusImeDismissed = s.popup->handle;
 					set_phase(xfc, XF_IME_PHASE_SELECTED, "selection gesture");
 				}
@@ -287,43 +286,28 @@ void xf_ime_click(xfContext* xfc, Window target)
 
 void xf_ime_key(xfContext* xfc, Window target, KeySym key, unsigned int modifiers)
 {
-	if (!xfc->railplusImeEnabled || (modifiers & (ControlMask | Mod1Mask | Mod4Mask)))
+	if (!xfc->railplusImeEnabled || xfc->railplusImeExternal ||
+	    (xfc->railplusImeTarget && target != xfc->railplusImeTarget) ||
+	    (modifiers & (ControlMask | Mod1Mask | Mod4Mask)))
 		return;
 	const BOOL letter = (key >= XK_a && key <= XK_z) || (key >= XK_A && key <= XK_Z);
-	const BOOL edit = key == XK_BackSpace || key == XK_Delete;
-	const BOOL nav = edit || key == XK_Left || key == XK_Right || key == XK_Up || key == XK_Down ||
-	                 key == XK_Prior || key == XK_Next;
+	const BOOL edit = key == XK_BackSpace || key == XK_Delete || key == XK_KP_Delete;
 	const BOOL cancel = key == XK_Escape;
 	const BOOL gesture = key == XK_space || key == XK_Return || key == XK_KP_Enter || cancel ||
 	                     (key >= XK_1 && key <= XK_9) || (key >= XK_KP_1 && key <= XK_KP_9);
 
-	if (xfc->railplusImePhase == XF_IME_PHASE_AWAIT)
-	{
-		/* Cancel the wait so late updates of the old composition cannot resurface the strip. */
-		if (edit || cancel || gesture)
-		{
-			set_phase(xfc, XF_IME_PHASE_SELECTED, "await cancelled");
-			return;
-		}
-		if (letter)
-			return;
-	}
-	if (letter)
-	{
-		if (xfc->railplusImePhase == XF_IME_PHASE_SELECTED && xfc->railplusImeDismissed)
-			set_phase(xfc, XF_IME_PHASE_AWAIT, "composition start; awaiting remote evidence");
-		return;
-	}
-	/* Selected masking ignores navigation/edit keys; they never restore on their own. */
-	if (nav)
-		return;
-	if (gesture && xfc->railplusImePhase == XF_IME_PHASE_PLAIN)
+	/* Key events express intent only; none can unmask the old strip. */
+	if (xfc->railplusImePhase == XF_IME_PHASE_AWAIT && (edit || gesture))
+		set_phase(xfc, XF_IME_PHASE_SELECTED, "await cancelled");
+	else if (xfc->railplusImePhase == XF_IME_PHASE_SELECTED && letter)
+		set_phase(xfc, XF_IME_PHASE_AWAIT, "awaiting remote evidence");
+	else if (gesture && xfc->railplusImePhase == XF_IME_PHASE_PLAIN)
 		selection(xfc, target, FALSE);
 }
 
 void xf_ime_server_event(xfContext* xfc, xfAppWindow* w, xfImeEvidence evidence)
 {
-	if (!xfc->railplusImeEnabled || !w)
+	if (!xfc->railplusImeEnabled || !w || !w->handle || xfc->railplusImeDismissed != w->handle)
 		return;
 	switch (evidence)
 	{
@@ -342,33 +326,10 @@ void xf_ime_server_event(xfContext* xfc, xfAppWindow* w, xfImeEvidence evidence)
 			return;
 	}
 	if (xfc->railplusImePhase != XF_IME_PHASE_AWAIT || !w->ime.masked ||
-	    xfc->railplusImeDismissed != w->handle)
+	    !w->is_mapped || xfc->railplusImeExternal)
 		return;
-	if (xfc->railplusImeExternal)
-	{
-		/* Stay masked while focus is external; restore only when focus returns. */
-		xfc->railplusImeReturnRestore = TRUE;
-		return;
-	}
-	set_phase(xfc, XF_IME_PHASE_PLAIN, "remote evidence on awaiting candidate");
+	set_phase(xfc, XF_IME_PHASE_PLAIN, evidence == XF_IME_PAINT ? "remote paint" : "remote resize");
 	xf_ime_restore(xfc, w);
-}
-
-typedef struct
-{
-	Window handle;
-	xfAppWindow* popup;
-} ImeHandle;
-
-static BOOL find_handle(const void* key, void* value, void* arg)
-{
-	(void)key;
-	xfAppWindow* w = value;
-	ImeHandle* s = arg;
-	if (!w || w->handle != s->handle)
-		return TRUE;
-	s->popup = w;
-	return FALSE;
 }
 
 void xf_ime_external(xfContext* xfc, BOOL external)
@@ -377,19 +338,9 @@ void xf_ime_external(xfContext* xfc, BOOL external)
 		return;
 	xf_AppWindowsLock(xfc, TRUE);
 	xfc->railplusImeExternal = external;
+	if (external && xfc->railplusImePhase == XF_IME_PHASE_AWAIT)
+		set_phase(xfc, XF_IME_PHASE_SELECTED, "focus left during wait");
 	evaluate_all(xfc);
-	if (!external && xfc->railplusImeReturnRestore)
-	{
-		ImeHandle s = { .handle = xfc->railplusImeDismissed };
-		WLog_Print(xfc->log, WLOG_INFO, "RAILPLUS_IME focus returned with pending evidence");
-		if (HashTable_Foreach(xfc->railWindows, find_handle, &s) && s.popup &&
-		    s.popup->ime.masked)
-		{
-			set_phase(xfc, XF_IME_PHASE_PLAIN, "focus returned after remote evidence");
-			xf_ime_restore(xfc, s.popup);
-		}
-	}
-	xfc->railplusImeReturnRestore = FALSE;
 	xf_AppWindowsUnlock(xfc, TRUE);
 	XFlush(xfc->display);
 }

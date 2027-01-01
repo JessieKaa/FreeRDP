@@ -1,4 +1,12 @@
-# RailPlus 3.35.1-rp5（X11 试验版）
+# RailPlus 3.35.1-rp6（X11 试验版）
+
+工作树 `railplus/rp6` 使用 `build-rp6` 和 `releases/3.35.1-rp6`，运行 `railplus/build.sh`、`railplus/test.sh`。手动结束旧版连接后执行 `~/application/freerdp-railplus/wecom-rp6`，需要回退时正常退出后用 `wecom-rp5`。托盘、边框保持 rp5 行为。
+
+选词后保留本地遮蔽（selected），退格、删除、方向、翻页及重复 SHOW 不直接恢复旧候选窗。同一主窗口下一次字母输入只进入等待（await），同一候选窗的远端绘制或有效尺寸变化才解除；等待中退格、删除、取消或切出后忽略迟到的绘制。明确的隐藏、空可见区域或窗口复用清理旧状态。日志 `RAILPLUS_IME` 按匿名编号记录状态、可见区域数和层级，`zrank=-1` 表示本次列表未发现此窗口。没有记录输入文本或键值。
+
+手动验证：中文选词后连续退格、再次拼音输入、英文切换、分段选词、翻页和切换本地窗口。若下一轮没有新的绘制或有效尺寸变化，候选窗可能无法及时恢复。远端绘制不等价于 Windows IME 的组合状态，离线测试仅覆盖客户端状态与模拟事件。
+
+## 以下为 rp5 基线说明
 
 本工作树 `railplus/rp5` 使用 `build-rp5` 与 `releases/3.35.1-rp5`。运行 `railplus/build.sh`、`railplus/test.sh`。结束旧连接后使用 `~/application/freerdp-railplus/wecom-rp5`，回退时改用 `wecom-rp4`。托盘与边框沿用 rp4。
 
