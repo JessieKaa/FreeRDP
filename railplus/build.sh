@@ -2,8 +2,8 @@
 set -eu
 src=$(cd "$(dirname "$0")/.." && pwd)
 root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
-build="$root/build-rp2"
-prefix="$root/releases/3.35.1-rp2"
+build="$root/build-rp3"
+prefix="$root/releases/3.35.1-rp3"
 cmake -S "$src" -B "$build" -G Ninja \
   -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
