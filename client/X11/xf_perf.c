@@ -6,10 +6,18 @@
 #include "xfreerdp.h"
 #include "xf_perf.h"
 
+static BOOL enabled(const char* name)
+{
+	const char* mode = getenv(name);
+	return mode && strcmp(mode, "1") == 0;
+}
+
 void xf_perf_init(xfContext* xfc)
 {
-	const char* mode = getenv("RAILPLUS_PERF");
-	xfc->perf.enabled = mode && strcmp(mode, "1") == 0;
+	xfc->perf.enabled = enabled("RAILPLUS_PERF");
+	xfc->perf.batchSync = enabled("RAILPLUS_BATCH_SYNC");
+	xfc->perf.lazyPixmap = enabled("RAILPLUS_LAZY_PIXMAP");
+	xfc->perf.mergeDirty = enabled("RAILPLUS_MERGE_DIRTY");
 	for (size_t i = 0; i < XF_PERF_COUNT; i++)
 		atomic_init(&xfc->perf.counts[i], 0);
 }
@@ -22,6 +30,22 @@ void xf_perf_begin(xfContext* xfc, UINT64 now)
 	for (size_t i = 0; i < XF_PERF_COUNT; i++)
 		atomic_exchange_explicit(&xfc->perf.counts[i], 0, memory_order_relaxed);
 	xfc->perf.startMs = now;
+}
+
+/* Only SYNC and FRAME use maxima. Cross-thread samples are approximate at interval boundaries. */
+void xf_perf_duration(xfPerf* perf, xfPerfMetric metric, UINT64 ns)
+{
+	const BOOL sync = metric == XF_PERF_SYNC;
+	const xfPerfMetric peak = sync ? XF_PERF_SYNC_MAX_NS : XF_PERF_FRAME_MAX_NS;
+	xf_perf_add(perf, metric, 1);
+	xf_perf_add(perf, sync ? XF_PERF_SYNC_NS : XF_PERF_FRAME_NS, ns);
+	if (ns >= (sync ? 1000000ULL : 16000000ULL))
+		xf_perf_add(perf, sync ? XF_PERF_SYNC_SLOW : XF_PERF_FRAME_SLOW, 1);
+	UINT64 prev = atomic_load_explicit(&perf->counts[peak], memory_order_relaxed);
+	while (prev < ns && !atomic_compare_exchange_weak_explicit(&perf->counts[peak], &prev, ns,
+	                                                          memory_order_relaxed, memory_order_relaxed))
+	{
+	}
 }
 
 void xf_perf_blit(xfPerf* perf, xfPerfMetric kind, UINT32 width, UINT32 height,
@@ -116,7 +140,12 @@ DWORD xf_perf_poll(xfContext* xfc, DWORD timeout)
 		           " copy=%" PRIu64 " copy_px=%" PRIu64 " copy_large=%" PRIu64
 		           " hidden_put_px=%" PRIu64 " hidden_copy_px=%" PRIu64
 		           " icons=%" PRIu64 " dedup=%" PRIu64 " icon_write=%" PRIu64
-		           " ime=%" PRIu64 " ime_us=%" PRIu64 " shadow=%" PRIu64 " shadow_us=%" PRIu64,
+		           " ime=%" PRIu64 " ime_us=%" PRIu64 " shadow=%" PRIu64 " shadow_us=%" PRIu64
+		           " batch=%d lazy=%d merge=%d defer_sync=%" PRIu64 " sync_us=%" PRIu64
+		           " sync_max_us=%" PRIu64 " sync_slow=%" PRIu64 " frames=%" PRIu64
+		           " frame_us=%" PRIu64 " frame_max_us=%" PRIu64 " frame_slow=%" PRIu64
+		           " pixmap_defer=%" PRIu64 " pixmap_reclaim=%" PRIu64
+		           " dirty_in=%" PRIu64 " dirty_out=%" PRIu64,
 		           s.elapsedMs, s.mapped, s.hidden, s.pixmaps, s.bytes, s.hiddenBytes,
 		           c[XF_PERF_PIXMAP_CREATE], c[XF_PERF_PIXMAP_FREE], c[XF_PERF_SKIP_HIDDEN],
 		           c[XF_PERF_RAIL_CREATE], c[XF_PERF_RAIL_UPDATE], c[XF_PERF_RAIL_DELETE],
@@ -125,7 +154,12 @@ DWORD xf_perf_poll(xfContext* xfc, DWORD timeout)
 		           c[XF_PERF_COPY], c[XF_PERF_COPY_PIXELS], c[XF_PERF_COPY_LARGE],
 		           c[XF_PERF_HIDDEN_PUT_PIXELS], c[XF_PERF_HIDDEN_COPY_PIXELS],
 		           c[XF_PERF_ICON_UPDATE], c[XF_PERF_ICON_DEDUP], c[XF_PERF_ICON_WRITE],
-		           c[XF_PERF_IME], c[XF_PERF_IME_NS] / 1000, c[XF_PERF_SHADOW], c[XF_PERF_SHADOW_NS] / 1000);
+		           c[XF_PERF_IME], c[XF_PERF_IME_NS] / 1000, c[XF_PERF_SHADOW], c[XF_PERF_SHADOW_NS] / 1000,
+		           xfc->perf.batchSync, xfc->perf.lazyPixmap, xfc->perf.mergeDirty,
+		           c[XF_PERF_SYNC_DEFER], c[XF_PERF_SYNC_NS] / 1000, c[XF_PERF_SYNC_MAX_NS] / 1000,
+		           c[XF_PERF_SYNC_SLOW], c[XF_PERF_FRAME], c[XF_PERF_FRAME_NS] / 1000,
+		           c[XF_PERF_FRAME_MAX_NS] / 1000, c[XF_PERF_FRAME_SLOW], c[XF_PERF_PIXMAP_DEFER],
+		           c[XF_PERF_PIXMAP_RECLAIM], c[XF_PERF_DIRTY_IN], c[XF_PERF_DIRTY_OUT]);
 	}
 	const UINT64 elapsed = now >= xfc->perf.startMs ? now - xfc->perf.startMs : 0;
 	const DWORD remaining = (DWORD)(XF_PERF_INTERVAL_MS - elapsed);

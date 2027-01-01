@@ -505,8 +505,7 @@ void xf_SendClientEvent(xfContext* xfc, Window window, Atom atom, unsigned int n
 	           (unsigned long)xevent.xclient.window);
 	LogDynAndXSendEvent(xfc->log, xfc->display, RootWindowOfScreen(xfc->screen), False,
 	                    SubstructureRedirectMask | SubstructureNotifyMask, &xevent);
-	RP_PERF_COUNT(xfc, SYNC);
-	LogDynAndXSync(xfc->log, xfc->display, False);
+	RP_PERF_TIMED_SYNC(xfc);
 	va_end(argp);
 }
 
@@ -1972,6 +1971,7 @@ static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alread
 	const BOOL swGdi = freerdp_settings_get_bool(xfc->common.context.settings, FreeRDP_SoftwareGdi);
 	UINT32 nrects = 0;
 	const RECTANGLE_16* rects = region16_rects(&surface->invalidRegion, &nrects);
+	const UINT64 frameStart = RP_PERF_START(xfc);
 	const BOOL hasDamage = remoteUpdate && nrects > 0;
 	BOOL painted = FALSE;
 
@@ -2077,6 +2077,8 @@ fail:
 	xf_rail_return_window(appWindow, alreadyLocked, keepX11Lock);
 	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
+	if (remoteUpdate && painted && rc == CHANNEL_RC_OK)
+		RP_PERF_FINISH(xfc, FRAME, frameStart);
 
 	return rc;
 }

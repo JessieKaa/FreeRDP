@@ -448,6 +448,7 @@ static BOOL xf_end_paint(rdpContext* context)
 		return TRUE;
 
 	HGDI_WND hwnd = hdc->hwnd;
+	const UINT64 frameStart = RP_PERF_START(xfc);
 	if (!xfc->complex_regions)
 	{
 		const GDI_RGN* rgn = hwnd->invalid;
@@ -482,6 +483,8 @@ static BOOL xf_end_paint(rdpContext* context)
 
 	hwnd->invalid->null = TRUE;
 	hwnd->ninvalid = 0;
+	if (xfc->remote_app && !gdi->gfx)
+		RP_PERF_FINISH(xfc, FRAME, frameStart);
 	return TRUE;
 }
 

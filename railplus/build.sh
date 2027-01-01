@@ -2,8 +2,8 @@
 set -eu
 src=$(cd "$(dirname "$0")/.." && pwd)
 root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
-build="$root/build-rp7"
-prefix="$root/releases/3.35.1-rp7"
+build="$root/build-rp8"
+prefix="$root/releases/3.35.1-rp8"
 cmake -S "$src" -B "$build" -G Ninja \
   -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \

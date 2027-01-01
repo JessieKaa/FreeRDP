@@ -138,8 +138,7 @@ static UINT xf_OutputUpdate(xfContext* xfc, xfGfxSurface* surface)
 fail:
 	region16_clear(&surface->gdi.invalidRegion);
 	LogDynAndXSetClipMask(xfc->log, xfc->display, xfc->gc, None);
-	RP_PERF_COUNT(xfc, SYNC);
-	LogDynAndXSync(xfc->log, xfc->display, False);
+	RP_PERF_TIMED_SYNC(xfc);
 	xf_unlock_x11(xfc);
 	return rc;
 }
