@@ -306,6 +306,9 @@ struct xf_context
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
 	xfTray* tray;
+	/* RAILPLUS_FOCUS=diagnostic: cached env flag (0 unknown, 1 off, 2 on), alias counter */
+	UINT32 railplusFocusDiag;
+	UINT32 railplusFocusNext;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 

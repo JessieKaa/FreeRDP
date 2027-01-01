@@ -120,6 +120,8 @@ struct xf_app_window
 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
 	UINT64 lastWndSizeUpdate;
 	xfRailWindowIcons* windowIcons;
+	/* RAILPLUS_FOCUS=diagnostic: session local anonymous alias, 0 when unset. */
+	UINT32 focusDiagId;
 
 	Pixmap pixmap;
 	UINT32 pixmapWidth;
@@ -188,5 +190,10 @@ void xf_tray_init(xfContext* xfc);
 void xf_tray_free(xfContext* xfc);
 void xf_tray_dispatch(xfContext* xfc);
 HANDLE xf_tray_event(xfContext* xfc);
+
+/* RAILPLUS_FOCUS=diagnostic: opt-in, observational only, anonymous aliases, no raw ids. */
+BOOL xf_railplus_focus_diag(xfContext* xfc);
+UINT32 xf_railplus_focus_app_id(xfContext* xfc, xfAppWindow* window);
+void xf_railplus_focus_log(xfContext* xfc, const char* fmt, ...);
 
 #endif /* FREERDP_CLIENT_X11_RAIL_H */

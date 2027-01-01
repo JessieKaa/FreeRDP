@@ -661,8 +661,22 @@ static BOOL xf_event_KeyReleaseOrIgnore(xfContext* xfc, const XKeyEvent* event, 
 	return xf_event_KeyRelease(xfc, event, app);
 }
 
+static UINT32 xf_railplus_focus_window_id(xfContext* xfc, Window window)
+{
+	UINT32 id = 0;
+	xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, window, FALSE);
+	if (appWindow)
+		id = xf_railplus_focus_app_id(xfc, appWindow);
+	xf_rail_return_window(appWindow, FALSE, FALSE);
+	return id;
+}
+
 static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL app)
 {
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "FocusIn id=%" PRIu32 " mode=%d detail=%d",
+		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
+		                      event->detail);
 	if (event->mode == NotifyGrab)
 		return TRUE;
 
@@ -716,6 +730,10 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 
 static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL app)
 {
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "FocusOut id=%" PRIu32 " mode=%d detail=%d",
+		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
+		                      event->detail);
 	if (event->mode == NotifyUngrab)
 		return TRUE;
 
@@ -943,6 +961,9 @@ static BOOL xf_event_ConfigureNotify(xfContext* xfc, const XConfigureEvent* even
 static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 {
 	WINPR_ASSERT(xfc);
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "Map id=%" PRIu32 " app=%d",
+		                      xf_railplus_focus_window_id(xfc, event->window), app ? 1 : 0);
 	if (!app)
 	{
 		if (!gdi_send_suppress_output(xfc->common.context.gdi, FALSE))
@@ -979,6 +1000,9 @@ static BOOL xf_event_UnmapNotify(xfContext* xfc, const XUnmapEvent* event, BOOL 
 {
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(event);
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "Unmap id=%" PRIu32 " app=%d",
+		                      xf_railplus_focus_window_id(xfc, event->window), app ? 1 : 0);
 
 	if (!app)
 		xf_keyboard_release_all_keypress(xfc);

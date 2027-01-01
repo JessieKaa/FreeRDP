@@ -45,6 +45,43 @@
 
 #include <freerdp/log.h>
 
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* RAILPLUS_FOCUS=diagnostic: opt-in anonymous focus diagnostics, purely observational. */
+BOOL xf_railplus_focus_diag(xfContext* xfc)
+{
+	if (!xfc)
+		return FALSE;
+	if (xfc->railplusFocusDiag == 0)
+	{
+		const char* env = getenv("RAILPLUS_FOCUS");
+		xfc->railplusFocusDiag = ((env != nullptr) && (strcmp(env, "diagnostic") == 0)) ? 2 : 1;
+	}
+	return xfc->railplusFocusDiag == 2;
+}
+
+UINT32 xf_railplus_focus_app_id(xfContext* xfc, xfAppWindow* window)
+{
+	if (!window)
+		return 0;
+	if (window->focusDiagId == 0)
+		window->focusDiagId = ++xfc->railplusFocusNext;
+	return window->focusDiagId;
+}
+
+void xf_railplus_focus_log(xfContext* xfc, const char* fmt, ...)
+{
+	char message[256] = { 0 };
+	va_list ap;
+	va_start(ap, fmt);
+	(void)vsnprintf(message, sizeof(message), fmt, ap);
+	va_end(ap);
+	WLog_Print(xfc->log, WLOG_INFO, "RAILPLUS_FOCUS %s", message);
+}
+
 WINPR_ATTR_NODISCARD
 static const char* error_code2str(UINT32 code)
 {
@@ -275,6 +312,9 @@ BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled)
 
 	WINPR_ASSERT(appWindow->windowId <= UINT32_MAX);
 	activate.windowId = (UINT32)appWindow->windowId;
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "Activate id=%" PRIu32 " enabled=%d",
+		                      xf_railplus_focus_app_id(xfc, appWindow), enabled ? 1 : 0);
 	xf_rail_return_window(appWindow, FALSE, FALSE);
 
 	activate.enabled = enabled;
@@ -814,6 +854,10 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 
 	if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
 	{
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc, "Show id=%" PRIu32 " state=%" PRIu32,
+			                      xf_railplus_focus_app_id(xfc, appWindow),
+			                      (UINT32)appWindow->showState);
 		if (xf_ShowWindow(xfc, appWindow, WINPR_ASSERTING_INT_CAST(UINT8, appWindow->showState)))
 			redraw = TRUE;
 	}
@@ -1829,6 +1873,8 @@ xf_rail_monitored_desktop(WINPR_ATTR_UNUSED rdpContext* context,
 	}
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER)
 	{
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc, "ZOrder count=%" PRIu32, monitoredDesktop->numWindowIds);
 		WLog_Print(xfc->log, WLOG_WARN, "TODO: implement WINDOW_ORDER_FIELD_DESKTOP_ZORDER");
 	}
 	if (orderInfo->fieldFlags & ~mask)
