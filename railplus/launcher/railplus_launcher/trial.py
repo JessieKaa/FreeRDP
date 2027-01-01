@@ -1,9 +1,32 @@
-"""Launch the rp7 trial without exposing its credentials in the OS argument list."""
+"""Launch the rp8 trial without exposing its credentials in the OS argument list."""
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+
+
+_SWITCH_DEFAULTS = (
+    ('RAILPLUS_BATCH_SYNC', '1'),
+    ('RAILPLUS_LAZY_PIXMAP', '0'),
+    ('RAILPLUS_MERGE_DIRTY', '0'),
+    ('RAILPLUS_PERF', '1'),
+)
+
+
+def resolve_switches(env):
+    """Return effective rp8 switches; overrides must be exactly '0' or '1'."""
+    resolved = {}
+    for name, default in _SWITCH_DEFAULTS:
+        raw = env.get(name)
+        if raw is None:
+            value = default
+        elif raw in ('0', '1'):
+            value = raw
+        else:
+            raise ValueError(f'{name} must be 0 or 1')
+        resolved[name] = value
+    return resolved
 
 
 def _argument_pipe(args):
@@ -33,7 +56,7 @@ def _open_log():
         base = Path.home() / '.local/state'
     directory = base / 'freerdp-railplus'
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name = 'wecom-rp7-perf.log'
+    name = 'wecom-rp8-perf.log'
     parent = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         info = os.fstat(parent)

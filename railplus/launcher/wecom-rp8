@@ -1,32 +1,36 @@
 #!/usr/bin/python3
-"""Run only the rp7 WeCom trial, with the same connection guard as launch."""
+"""Run only the rp8 WeCom trial, with the same connection guard as launch."""
 import os
 from pathlib import Path
 import sys
 
 from railplus_launcher import cli
-from railplus_launcher.trial import exec_client
+from railplus_launcher.trial import exec_client, resolve_switches
 
-BINARY = Path.home() / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
+BINARY = Path.home() / 'application/freerdp-railplus/releases/3.35.1-rp8/bin/xfreerdp3'
 
 
 def start(binary, argv, env):
     for name in ('TRAY', 'FOCUS', 'SHADOW', 'IME', 'RESTORE'):
         print(f'RAILPLUS_{name}={env["RAILPLUS_" + name]}', flush=True)
-    print('RAILPLUS_PERF=' + ('1' if env.get('RAILPLUS_PERF') == '1' else '0'), flush=True)
-    print(f'RailPlus rp7: {binary}', flush=True)
+    for name in ('BATCH_SYNC', 'LAZY_PIXMAP', 'MERGE_DIRTY', 'PERF'):
+        print(f'RAILPLUS_{name}={env["RAILPLUS_" + name]}', flush=True)
+    print(f'RailPlus rp8: {binary}', flush=True)
     args = argv + ['/u:kai', '/wm-class:wxwork', '+auto-reconnect', '+dynamic-resolution']
     exec_client(binary, args, env, domain, password)
 
 
 if __name__ == '__main__':
     if sys.argv[1:]:
-        sys.exit('Run wecom-rp7 without arguments.')
+        sys.exit('Run wecom-rp8 without arguments.')
     domain = os.environ.pop('RAILPLUS_DOMAIN', '')
     password = os.environ.pop('RAILPLUS_PASSWORD', '')
     env = dict(os.environ, RAILPLUS_TRAY='session', RAILPLUS_FOCUS='sync',
                RAILPLUS_SHADOW='wecom', RAILPLUS_IME='wecom', RAILPLUS_RESTORE='wecom')
-    env.setdefault('RAILPLUS_PERF', '1')
+    try:
+        env.update(resolve_switches(env))
+    except ValueError as exc:
+        sys.exit(f'RailPlus: {exc}')
     try:
         sys.exit(cli.main(['wecom'], binary=str(BINARY), env=env, exec_func=start))
     except ValueError:

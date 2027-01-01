@@ -1,6 +1,6 @@
 """Exercise the actual trial wrapper without a network connection or an RDP process.
 
-Every launch runs ``wecom-rp7`` in a child process with a temporary HOME and a
+Every launch runs ``wecom-rp8`` in a child process with a temporary HOME and a
 fake xfreerdp3 client.  The fake client only reports what it received on
 stdout; secrets are never written to disk by the test.
 """
@@ -15,7 +15,7 @@ import textwrap
 import unittest
 
 HERE = Path(__file__).resolve().parents[1]
-SCRIPT = HERE / 'wecom-rp7'
+SCRIPT = HERE / 'wecom-rp8'
 
 # Runs the real script through runpy while keeping the /proc probe isolated.
 # The script is expected to exec the fake client; that real exec is what lets
@@ -74,11 +74,14 @@ sys.stdout.write('\n__STUB__' + json.dumps(payload) + '\n')
 if os.environ.get('RAILPLUS_PERF') == '1':
     print('diagnostic detail that must stay off disk')
     print('RAILPLUS_PERF ms=10000 mapped=1 untrusted=free-text')
-    print('[INFO][client] - [xf_perf_poll]: RAILPLUS_PERF ms=10000 mapped=1 hidden=0')
+    print('RAILPLUS_PERF ms=10000 mapped=1 sync_us=12.5 frame_us=abc')
+    print('[INFO][client] - [xf_perf_poll]: RAILPLUS_PERF ms=10000 mapped=1 hidden=0 sync_us=1234 frame_us=5678')
 sys.stdout.flush()
 '''
 
-PERF_LINE = re.compile(r'^\d{4}-\d{2}-\d{2}T\S+ RAILPLUS_PERF ms=10000 mapped=1 hidden=0$')
+PERF_LINE = re.compile(
+    r'^\d{4}-\d{2}-\d{2}T\S+ RAILPLUS_PERF ms=10000 mapped=1 hidden=0 sync_us=1234 frame_us=5678$'
+)
 
 
 class TestTrial(unittest.TestCase):
@@ -86,7 +89,7 @@ class TestTrial(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
-        client = home / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
+        client = home / 'application/freerdp-railplus/releases/3.35.1-rp8/bin/xfreerdp3'
         client.parent.mkdir(parents=True)
         client.write_text('#!' + sys.executable + '\n' + STUB_CLIENT, encoding='utf-8')
         client.chmod(0o700)
@@ -134,6 +137,9 @@ class TestTrial(unittest.TestCase):
         self.assertEqual(env.get('RAILPLUS_IME'), 'wecom')
         self.assertEqual(env.get('RAILPLUS_RESTORE'), 'wecom')
         self.assertEqual(env.get('RAILPLUS_PERF'), perf)
+        self.assertEqual(env.get('RAILPLUS_BATCH_SYNC'), '1')
+        self.assertEqual(env.get('RAILPLUS_LAZY_PIXMAP'), '0')
+        self.assertEqual(env.get('RAILPLUS_MERGE_DIRTY'), '0')
 
     def assert_common_switches(self, args):
         self.assertIn('/u:kai', args)
@@ -156,7 +162,7 @@ class TestTrial(unittest.TestCase):
         self.assertTrue(content.strip(), msg='perf log is empty')
         for line in content.splitlines():
             self.assertRegex(line, PERF_LINE)
-        self.assertNotIn('RailPlus rp7', content)
+        self.assertNotIn('RailPlus rp8', content)
         self.assertNotIn('RAILPLUS_TRAY', content)
         return content
 
@@ -180,7 +186,7 @@ class TestTrial(unittest.TestCase):
             )
         )
 
-        log = xdg / 'freerdp-railplus/wecom-rp7-perf.log'
+        log = xdg / 'freerdp-railplus/wecom-rp8-perf.log'
         self.assertEqual(len(self.assert_log(log).splitlines()), 1)
         self.assertIn('diagnostic detail that must stay off disk', process.stdout)
         self.stub_payload(self.run_trial(home, {'XDG_STATE_HOME': str(xdg)}))
@@ -192,9 +198,12 @@ class TestTrial(unittest.TestCase):
             'RAILPLUS_SHADOW=wecom',
             'RAILPLUS_IME=wecom',
             'RAILPLUS_RESTORE=wecom',
+            'RAILPLUS_BATCH_SYNC=1',
+            'RAILPLUS_LAZY_PIXMAP=0',
+            'RAILPLUS_MERGE_DIRTY=0',
+            'RAILPLUS_PERF=1',
         ):
             self.assertIn(line, process.stdout)
-        self.assertIn('RAILPLUS_PERF', process.stdout)
 
     def test_credentials_use_args_from_pipe_and_scrub_env(self):
         password = " p@ss:w0rd with spaces !#$%^&*()_+-=[]{};:'\"<>,.?/\\|~ "
@@ -229,7 +238,7 @@ class TestTrial(unittest.TestCase):
         self.assertIn('/p:' + password, pipe_lines)
         self.assert_common_switches(argv + pipe_lines)
 
-        log = home / '.local/state/freerdp-railplus/wecom-rp7-perf.log'
+        log = home / '.local/state/freerdp-railplus/wecom-rp8-perf.log'
         content = self.assert_log(log)
         self.assertNotIn(password, content)
         self.assertNotIn(domain, content)
@@ -264,7 +273,48 @@ class TestTrial(unittest.TestCase):
                 self.assertIn(expected, pipe_lines)
                 self.assertFalse(any(line.startswith(absent_prefix) for line in pipe_lines))
                 self.assert_common_switches(payload['argv'] + pipe_lines)
-                self.assert_log(xdg / 'freerdp-railplus/wecom-rp7-perf.log')
+                self.assert_log(xdg / 'freerdp-railplus/wecom-rp8-perf.log')
+
+    def test_switch_overrides_are_printed_and_validated(self):
+        home, client = self.make_home()
+        xdg = home / 'xdg-state'
+        process = self.run_trial(
+            home,
+            {
+                'XDG_STATE_HOME': str(xdg),
+                'RAILPLUS_BATCH_SYNC': '0',
+                'RAILPLUS_LAZY_PIXMAP': '1',
+                'RAILPLUS_MERGE_DIRTY': '1',
+                'RAILPLUS_PERF': '0',
+            },
+        )
+        payload = self.stub_payload(process)
+        env = payload['railplus_env']
+        self.assertEqual(env.get('RAILPLUS_BATCH_SYNC'), '0')
+        self.assertEqual(env.get('RAILPLUS_LAZY_PIXMAP'), '1')
+        self.assertEqual(env.get('RAILPLUS_MERGE_DIRTY'), '1')
+        self.assertEqual(env.get('RAILPLUS_PERF'), '0')
+        for line in (
+            'RAILPLUS_BATCH_SYNC=0',
+            'RAILPLUS_LAZY_PIXMAP=1',
+            'RAILPLUS_MERGE_DIRTY=1',
+            'RAILPLUS_PERF=0',
+        ):
+            self.assertIn(line, process.stdout)
+        self.assertFalse((xdg / 'freerdp-railplus/wecom-rp8-perf.log').exists())
+
+        for key in (
+            'RAILPLUS_BATCH_SYNC',
+            'RAILPLUS_LAZY_PIXMAP',
+            'RAILPLUS_MERGE_DIRTY',
+            'RAILPLUS_PERF',
+        ):
+            for value in ('', '2', 'true', ' 1', '01'):
+                with self.subTest(key=key, value=value):
+                    result = self.run_trial(home, {key: value})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn('__STUB__', result.stdout)
+                    self.assertIn(key, result.stderr)
 
     def test_perf_off_writes_no_log_but_keeps_terminal_output(self):
         home, client = self.make_home()
@@ -275,9 +325,9 @@ class TestTrial(unittest.TestCase):
         )
         payload = self.stub_payload(process)
         self.assert_launch_env(payload, '0')
-        self.assertFalse((xdg / 'freerdp-railplus/wecom-rp7-perf.log').exists())
+        self.assertFalse((xdg / 'freerdp-railplus/wecom-rp8-perf.log').exists())
         self.assertFalse(
-            (home / '.local/state/freerdp-railplus/wecom-rp7-perf.log').exists()
+            (home / '.local/state/freerdp-railplus/wecom-rp8-perf.log').exists()
         )
         self.assertIn('RAILPLUS_PERF=0', process.stdout)
 
@@ -297,7 +347,7 @@ class TestTrial(unittest.TestCase):
 
     def test_rejects_log_symlink(self):
         home, _ = self.make_home()
-        log = home / '.local/state/freerdp-railplus/wecom-rp7-perf.log'
+        log = home / '.local/state/freerdp-railplus/wecom-rp8-perf.log'
         log.parent.mkdir(parents=True)
         target = home / 'existing'
         target.write_text('original')
