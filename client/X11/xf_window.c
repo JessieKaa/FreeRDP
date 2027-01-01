@@ -342,7 +342,9 @@ void xf_Shadow_Reevaluate(xfContext* xfc)
 	if (!xfc || !xfc->railWindows || !xf_Shadow_Enabled())
 		return;
 
+	const UINT64 started = RP_PERF_START(xfc);
 	(void)HashTable_Foreach(xfc->railWindows, xf_Shadow_SyncWindow, xfc);
+	RP_PERF_END(xfc, SHADOW, started);
 }
 
 static const char* window_style_to_string(UINT32 style)
@@ -472,6 +474,7 @@ static void xf_SetWindowTitleText(xfContext* xfc, Window window, const char* nam
 	XStoreName(xfc->display, window, name);
 	Atom wm_Name = xfc->NET_WM_NAME;
 	Atom utf8Str = xfc->UTF8_STRING;
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, window, wm_Name, utf8Str, 8, PropModeReplace,
 	                         (const unsigned char*)name, (int)i);
 }
@@ -502,6 +505,7 @@ void xf_SendClientEvent(xfContext* xfc, Window window, Atom atom, unsigned int n
 	           (unsigned long)xevent.xclient.window);
 	LogDynAndXSendEvent(xfc->log, xfc->display, RootWindowOfScreen(xfc->screen), False,
 	                    SubstructureRedirectMask | SubstructureNotifyMask, &xevent);
+	RP_PERF_COUNT(xfc, SYNC);
 	LogDynAndXSync(xfc->log, xfc->display, False);
 	va_end(argp);
 }
@@ -855,6 +859,7 @@ void xf_SetWindowDecorations(xfContext* xfc, Window window, BOOL show)
 		                       .inputMode = 0,
 		                       .status = 0 };
 	WINPR_ASSERT(xfc);
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, window, xfc->MOTIF_WM_HINTS,
 	                         xfc->MOTIF_WM_HINTS, 32, PropModeReplace, (BYTE*)&hints,
 	                         PROP_MOTIF_WM_HINTS_ELEMENTS);
@@ -864,6 +869,7 @@ void xf_SetWindowUnlisted(xfContext* xfc, Window window)
 {
 	WINPR_ASSERT(xfc);
 	Atom window_state[] = { xfc->NET_WM_STATE_SKIP_PAGER, xfc->NET_WM_STATE_SKIP_TASKBAR };
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, window, xfc->NET_WM_STATE, XA_ATOM, 32,
 	                         PropModeReplace, (BYTE*)window_state, 2);
 }
@@ -877,6 +883,7 @@ static void xf_SetWindowPID(xfContext* xfc, Window window, pid_t pid)
 		pid = getpid();
 
 	am_wm_pid = xfc->NET_WM_PID;
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, window, am_wm_pid, XA_CARDINAL, 32,
 	                         PropModeReplace, (BYTE*)&pid, 1);
 }
@@ -999,6 +1006,7 @@ xfWindow* xf_CreateDesktopWindow(xfContext* xfc, char* name, int width, int heig
 	if (xfc->grab_keyboard)
 		input_mask |= EnterWindowMask | LeaveWindowMask;
 
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, window->handle, xfc->NET_WM_ICON, XA_CARDINAL,
 	                         32, PropModeReplace, (BYTE*)xf_icon_prop, ARRAYSIZE(xf_icon_prop));
 
@@ -1200,6 +1208,7 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 		                                 CWOverrideRedirect, &attrs);
 	}
 
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, appWindow->handle, xfc->NET_WM_WINDOW_TYPE,
 	                         XA_ATOM, 32, PropModeReplace, (BYTE*)&window_type, 1);
 
@@ -1243,6 +1252,7 @@ void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
 		allowed_actions[6] = 0;
 	}
 
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, appWindow->handle, xfc->NET_WM_ALLOWED_ACTIONS,
 	                         XA_ATOM, 32, PropModeReplace, (unsigned char*)&allowed_actions, 8);
 }
@@ -1667,6 +1677,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
 	xf_Shadow_Reevaluate(xfc);
 	xf_ime_reevaluate_locked(xfc);
+	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return redraw;
 }
@@ -1756,9 +1767,11 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 		else if (!appWindow->surfaceStale && (appWindow->pixmap != 0) &&
 		         (appWindow->gc != nullptr) && (x >= 0) && (y >= 0) && (width > 0) && (height > 0))
 		{
+			RP_PERF_BLIT(xfc, COPY, width, height, appWindow);
 			LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
 			                   appWindow->gc, x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
 			                   WINPR_ASSERTING_INT_CAST(uint32_t, height), x, y);
+			RP_PERF_COUNT(xfc, FLUSH);
 			LogDynAndXFlush(xfc->log, xfc->display);
 		}
 		return FALSE;
@@ -1790,14 +1803,17 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 	{
+		RP_PERF_BLIT(xfc, PUT, width, height, appWindow);
 		LogDynAndXPutImage(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, xfc->image, ax,
 		                   ay, x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
 		                   WINPR_ASSERTING_INT_CAST(uint32_t, height));
 	}
 
+	RP_PERF_BLIT(xfc, COPY, width, height, appWindow);
 	LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle, appWindow->gc,
 	                   x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
 	                   WINPR_ASSERTING_INT_CAST(uint32_t, height), x, y);
+	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return FALSE;
 }
@@ -1827,7 +1843,10 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 		LogDynAndXFreeGC(xfc->log, xfc->display, appWindow->gc);
 
 	if (appWindow->pixmap)
+	{
+		RP_PERF_COUNT(xfc, PIXMAP_FREE);
 		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
+	}
 
 	xf_AppWindowDestroyImage(appWindow);
 
@@ -1933,6 +1952,7 @@ static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alread
 	 * mapped again, see xf_AppWindowRepaintFromSurface(). */
 	if (!appWindow->is_mapped)
 	{
+		RP_PERF_COUNT(xfc, SKIP_HIDDEN);
 		appWindow->surfaceStale = TRUE;
 		region16_clear(&surface->invalidRegion);
 		xf_rail_return_window(appWindow, alreadyLocked, keepX11Lock);
@@ -2033,10 +2053,12 @@ static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alread
 		if ((w <= 0) || (h <= 0))
 			continue;
 
+		RP_PERF_BLIT(xfc, PUT, w, h, appWindow);
 		LogDynAndXPutImage(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, image, srcX,
 		                   srcY, dstX, dstY, WINPR_ASSERTING_INT_CAST(uint32_t, w),
 		                   WINPR_ASSERTING_INT_CAST(uint32_t, h));
 
+		RP_PERF_BLIT(xfc, COPY, w, h, appWindow);
 		LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
 		                   appWindow->gc, dstX, dstY, WINPR_ASSERTING_INT_CAST(uint32_t, w),
 		                   WINPR_ASSERTING_INT_CAST(uint32_t, h), dstX, dstY);
@@ -2053,6 +2075,7 @@ fail:
 	 * the whole window is uploaded again on every single update. */
 	region16_clear(&surface->invalidRegion);
 	xf_rail_return_window(appWindow, alreadyLocked, keepX11Lock);
+	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
 
 	return rc;
@@ -2112,9 +2135,13 @@ BOOL xf_AppWindowResize(xfContext* xfc, xfAppWindow* appWindow)
 		return TRUE;
 
 	if (appWindow->pixmap != 0)
+	{
+		RP_PERF_COUNT(xfc, PIXMAP_FREE);
 		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
+	}
 
 	WINPR_ASSERT(xfc->depth != 0);
+	RP_PERF_COUNT(xfc, PIXMAP_CREATE);
 	appWindow->pixmap = LogDynAndXCreatePixmap(xfc->log, xfc->display, xfc->drawable, width, height,
 	                                           WINPR_ASSERTING_INT_CAST(uint32_t, xfc->depth));
 	appWindow->pixmapWidth = width;
