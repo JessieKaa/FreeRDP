@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <X11/Xatom.h>
+#include <X11/keysym.h>
 #include "xfreerdp.h"
 #include "xf_ime.h"
 #ifdef WITH_XEXT
@@ -17,6 +18,7 @@ void xf_ime_reset(xfContext* xfc)
 	const char* mode = getenv("RAILPLUS_IME");
 	xfc->railplusImeEnabled = mode && strcmp(mode, "wecom") == 0;
 	xfc->railplusImeExternal = FALSE;
+	xfc->railplusImeDismissed = None;
 	xfc->railplusImeOpacity = None;
 	xfc->railplusImeCompositor = None;
 }
@@ -34,14 +36,16 @@ static BOOL is_candidate(const xfAppWindow* w, const xfAppWindow* main)
 	    !(w->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) ||
 	    (w->title && w->title[0] && strcmp(w->title, "RdpRailWindow") != 0))
 		return FALSE;
-	/* This profile targets the observed 45px single-line candidate strip only.
-	 * Its left edge can extend past the main window. Require majority overlap. */
+	/* A floating input strip may cross either edge or appear in the upper half
+	 * (611px strip with only 266px inside the main window was observed). */
 	if (w->height != 45 || w->width < 90 || w->width >= main->width || main->height <= 90)
 		return FALSE;
 	const INT64 x = (INT64)w->x - main->x;
 	const INT64 y = (INT64)w->y - main->y;
-	return x + w->width / 2 >= 0 && x + w->width / 2 < main->width &&
-	       y + w->height / 2 >= main->height / 2 && y + w->height / 2 < main->height;
+	const INT64 left = x > 0 ? x : 0;
+	const INT64 right = x + w->width < main->width ? x + w->width : main->width;
+	return (right - left) * 3 >= w->width && y + w->height / 2 >= 0 &&
+	       y + w->height / 2 < main->height;
 }
 
 #ifdef WITH_XEXT
@@ -115,6 +119,8 @@ static void mask(xfContext* xfc, xfAppWindow* w)
 
 void xf_ime_restore(xfContext* xfc, xfAppWindow* w)
 {
+	if (xfc->railplusImeDismissed == w->handle)
+		xfc->railplusImeDismissed = None;
 #ifdef WITH_XEXT
 	if (w->ime.masked && w->handle && xfc->display)
 	{
@@ -160,7 +166,8 @@ static BOOL evaluate(const void* key, void* value, void* arg)
 	(void)key;
 	xfAppWindow* w = value;
 	ImeCheck* check = arg;
-	if (w && !is_candidate(w, check->main))
+	if (w && ((!check->xfc->railplusImeExternal && check->xfc->railplusImeDismissed != w->handle) ||
+	          !is_candidate(w, check->main)))
 		xf_ime_restore(check->xfc, w);
 #ifdef WITH_XEXT
 	else if (w && !w->ime.masked)
@@ -172,7 +179,8 @@ static BOOL evaluate(const void* key, void* value, void* arg)
 static void evaluate_all(xfContext* xfc)
 {
 	ImeCheck check = { .xfc = xfc };
-	if (xfc->railplusImeExternal && !HashTable_Foreach(xfc->railWindows, find_main, &check))
+	if ((xfc->railplusImeExternal || xfc->railplusImeDismissed) &&
+	    !HashTable_Foreach(xfc->railWindows, find_main, &check))
 		check.main = NULL;
 	if (!HashTable_Foreach(xfc->railWindows, evaluate, &check))
 		WLog_Print(xfc->log, WLOG_WARN, "RAILPLUS_IME evaluation interrupted");
@@ -180,8 +188,75 @@ static void evaluate_all(xfContext* xfc)
 
 void xf_ime_reevaluate_locked(xfContext* xfc)
 {
-	if (xfc->railplusImeExternal && xfc->railWindows)
+	if ((xfc->railplusImeExternal || xfc->railplusImeDismissed) && xfc->railWindows)
 		evaluate_all(xfc);
+}
+
+typedef struct
+{
+	const xfAppWindow* main;
+	xfAppWindow* popup;
+} ImeSelection;
+
+static BOOL find_candidate(const void* key, void* value, void* arg)
+{
+	(void)key;
+	ImeSelection* s = arg;
+	if (is_candidate(value, s->main))
+	{
+		if (s->popup)
+			return FALSE;
+		s->popup = value;
+	}
+	return TRUE;
+}
+
+/* RAIL has no composition-commit callback here. Treat a selection gesture as
+ * provisional only for a unique, positively identified WeCom input strip.
+ * No key values, coordinates or window contents are retained or logged. */
+static void selection(xfContext* xfc, Window target, BOOL mouse, BOOL resume)
+{
+	if (!xfc->railplusImeEnabled || !xfc->railWindows || !target || xfc->railplusImeExternal)
+		return;
+	xf_AppWindowsLock(xfc, TRUE);
+	ImeCheck check = { .xfc = xfc };
+	if (HashTable_Foreach(xfc->railWindows, find_main, &check) && check.main &&
+	    (mouse || check.main->handle == target))
+	{
+		ImeSelection s = { .main = check.main };
+		if (HashTable_Foreach(xfc->railWindows, find_candidate, &s) && s.popup &&
+		    (!mouse || s.popup->handle == target))
+		{
+			if (resume && xfc->railplusImeDismissed == s.popup->handle)
+				xf_ime_restore(xfc, s.popup);
+#ifdef WITH_XEXT
+			else if (!resume && !s.popup->ime.masked)
+			{
+				mask(xfc, s.popup);
+				if (s.popup->ime.masked)
+					xfc->railplusImeDismissed = s.popup->handle;
+			}
+#endif
+		}
+	}
+	xf_AppWindowsUnlock(xfc, TRUE);
+}
+
+void xf_ime_click(xfContext* xfc, Window target)
+{
+	selection(xfc, target, TRUE, FALSE);
+}
+
+void xf_ime_key(xfContext* xfc, Window target, KeySym key, unsigned int modifiers)
+{
+	if (!xfc->railplusImeEnabled || (modifiers & (ControlMask | Mod1Mask | Mod4Mask)))
+		return;
+	if (xfc->railplusImeDismissed && ((key >= XK_a && key <= XK_z) ||
+	    (key >= XK_A && key <= XK_Z) || key == XK_BackSpace || key == XK_Next || key == XK_Prior))
+		selection(xfc, target, FALSE, TRUE);
+	else if (key == XK_space || key == XK_Return || key == XK_KP_Enter || key == XK_Escape ||
+	         (key >= XK_1 && key <= XK_9) || (key >= XK_KP_1 && key <= XK_KP_9))
+		selection(xfc, target, FALSE, FALSE);
 }
 
 void xf_ime_external(xfContext* xfc, BOOL external)

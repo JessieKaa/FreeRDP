@@ -876,6 +876,13 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 			xf_railplus_focus_log(xfc, "Show id=%" PRIu32 " state=%" PRIu32,
 			                      xf_railplus_focus_app_id(xfc, appWindow),
 			                      (UINT32)appWindow->showState);
+		/* A fresh server show/hide supersedes the provisional local selection. */
+		if (xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle)
+		{
+			xfc->railplusImeDismissed = None;
+			if (!xfc->railplusImeExternal || appWindow->showState == WINDOW_HIDE)
+				xf_ime_restore(xfc, appWindow);
+		}
 		if (xf_ShowWindow(xfc, appWindow, WINPR_ASSERTING_INT_CAST(UINT8, appWindow->showState)))
 			redraw = TRUE;
 	}

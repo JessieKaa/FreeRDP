@@ -321,6 +321,7 @@ struct xf_context
 	/* RAILPLUS_IME=wecom: opt-in reversible masking of the unowned WeCom candidate popup. */
 	BOOL railplusImeEnabled;
 	BOOL railplusImeExternal;
+	Window railplusImeDismissed; /* candidate hidden locally pending next composition */
 	Atom railplusImeOpacity;
 	Atom railplusImeCompositor;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */

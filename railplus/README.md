@@ -1,4 +1,10 @@
-# RailPlus 3.35.1-rp4（X11 试验版）
+# RailPlus 3.35.1-rp5（X11 试验版）
+
+本工作树 `railplus/rp5` 使用 `build-rp5` 与 `releases/3.35.1-rp5`。运行 `railplus/build.sh`、`railplus/test.sh`。结束旧连接后使用 `~/application/freerdp-railplus/wecom-rp5`，回退时改用 `wecom-rp4`。托盘与边框沿用 rp4。
+
+`RAILPLUS_IME=wecom` 的本地兼容规则允许候选条出现在主窗上半部，横向至少重叠三分之一。仅在唯一符合多项特征的候选窗存在时，向主窗口输入空格、数字 1–9、回车、Esc 或点击候选条触发暂时遮蔽。切换焦点不再解除选词遮蔽。下一次字母、退格、翻页、明确的远端显示订单或窗口复用会解除。不会记录输入内容。此规则推测选词意图，不能确认 Windows IME 是否已完成整段转换；请重点测试分段选词、点击翻页、连续输入、慢速拼音和英文模式。仅在当前 45px 单行布局上测试。
+
+## 以下为 rp4 基线说明
 
 本工作树 `railplus/rp4` 使用 `build-rp4` 与 `releases/3.35.1-rp4`。在源码根目录运行 `railplus/build.sh` 和 `railplus/test.sh`。新入口 `~/application/freerdp-railplus/wecom-rp4` 链接到 `rp4/railplus/launcher/wecom-rp4`。旧连接结束后再运行，保留原有连接保护、终端认证及证书校验。回退时先断开新版，再启动 `wecom-rp3`。
 

@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
-build="$root/build-rp4"
+build="$root/build-rp5"
 cmake --build "$build" --parallel "${JOBS:-8}" --target railplus-test-icons railplus-test-tray railplus-test-focus railplus-test-ime
 "$build/client/X11/railplus-test-ime"
 RAILPLUS_FOCUS=sync "$build/client/X11/railplus-test-focus"

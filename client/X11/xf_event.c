@@ -544,6 +544,8 @@ BOOL xf_generic_ButtonEvent_(xfContext* xfc, int x, int y, int button, Window wi
 				freerdp_client_send_extended_button_event(&xfc->common, FALSE, flags, x, y);
 			else
 				freerdp_client_send_button_event(&xfc->common, FALSE, flags, x, y);
+			if (app && !down && !extended && (flags & PTR_FLAGS_BUTTON1))
+				xf_ime_click(xfc, window);
 		}
 	}
 
@@ -614,9 +616,10 @@ static BOOL xf_event_KeyPress(xfContext* xfc, const XKeyEvent* event, BOOL app)
 		XKeyEvent* ev;
 	} cnv;
 	cnv.cev = event;
-	WINPR_UNUSED(app);
 	XLookupString(cnv.ev, str, sizeof(str), &keysym, nullptr);
 	xf_keyboard_key_press(xfc, event, keysym);
+	if (app)
+		xf_ime_key(xfc, event->window, keysym, event->state);
 	return TRUE;
 }
 
