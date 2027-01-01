@@ -314,6 +314,10 @@ struct xf_context
 	BOOL railplusFocusSyncInactive;
 	Window railplusFocusSyncWindow;
 	Atom railplusFocusNetActive;
+	UINT64 railplusFocusDeadline; /* monotonic ms for next bounded recheck, 0 when idle */
+	UINT32 railplusFocusAttempts; /* rechecks done for the current request */
+	BOOL railplusFocusGrab;       /* internal grab/menu observed, never deactivate */
+	UINT64 railplusFocusGrabSince;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 

@@ -30,6 +30,7 @@
 
 #include <winpr/assert.h>
 #include <winpr/path.h>
+#include <winpr/sysinfo.h>
 
 #include <freerdp/log.h>
 #include <freerdp/locale/keyboard.h>
@@ -791,78 +792,302 @@ static BOOL xf_railplus_focus_net_active(xfContext* xfc, Window* activeOut)
 	return TRUE;
 }
 
+#define XF_FOCUS_SYNC_RETRY_MS 40ULL
+#define XF_FOCUS_SYNC_MAX_ATTEMPTS 12U
+#define XF_FOCUS_SYNC_GRAB_STALE_MS 5000ULL
+
+static UINT64 xf_railplus_focus_now_ms(void)
+{
+	return winpr_GetTickCount64NS() / 1000000ULL;
+}
+
+static void xf_railplus_focus_sync_clear(xfContext* xfc)
+{
+	xfc->railplusFocusCheck = FALSE;
+	xfc->railplusFocusAttempts = 0;
+	xfc->railplusFocusDeadline = 0;
+}
+
+static void xf_railplus_focus_sync_request(xfContext* xfc)
+{
+	xfc->railplusFocusCheck = TRUE;
+	xfc->railplusFocusAttempts = 0;
+	xfc->railplusFocusDeadline = xf_railplus_focus_now_ms();
+}
+
+void xf_event_focus_sync_reset(xfContext* xfc, const char* reason)
+{
+	if (!xfc)
+		return;
+	if (xf_railplus_focus_diag(xfc) &&
+	    (xfc->railplusFocusCheck || xfc->railplusFocusSyncInactive || xfc->railplusFocusGrab))
+	{
+		xf_railplus_focus_log(xfc,
+		                      "Sync reset reason=%s pending=%d inactive=%d grab=%d attempts=%" PRIu32,
+		                      reason ? reason : "unspecified", xfc->railplusFocusCheck ? 1 : 0,
+		                      xfc->railplusFocusSyncInactive ? 1 : 0, xfc->railplusFocusGrab ? 1 : 0,
+		                      xfc->railplusFocusAttempts);
+	}
+	xf_railplus_focus_sync_clear(xfc);
+	xfc->railplusFocusSyncInactive = FALSE;
+	xfc->railplusFocusSyncWindow = None;
+	xfc->railplusFocusGrab = FALSE;
+	xfc->railplusFocusGrabSince = 0;
+}
+
+static void xf_railplus_focus_sync_retry(xfContext* xfc, UINT64 now, const char* reason)
+{
+	if (xfc->railplusFocusAttempts >= XF_FOCUS_SYNC_MAX_ATTEMPTS)
+	{
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc,
+			                      "Sync giveup reason=%s attempts=%" PRIu32,
+			                      reason, xfc->railplusFocusAttempts);
+		xf_railplus_focus_sync_clear(xfc);
+		return;
+	}
+	xfc->railplusFocusDeadline = now + XF_FOCUS_SYNC_RETRY_MS;
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc,
+		                      "Sync retry reason=%s attempt=%" PRIu32 "/%u delay_ms=%" PRIu64,
+		                      reason, xfc->railplusFocusAttempts, XF_FOCUS_SYNC_MAX_ATTEMPTS,
+		                      (UINT64)XF_FOCUS_SYNC_RETRY_MS);
+}
+
+static void xf_railplus_focus_grab_stale(xfContext* xfc, UINT64 now)
+{
+	if (!xfc->railplusFocusGrab)
+		return;
+	if ((now >= xfc->railplusFocusGrabSince) &&
+	    ((now - xfc->railplusFocusGrabSince) <= XF_FOCUS_SYNC_GRAB_STALE_MS))
+		return;
+	xfc->railplusFocusGrab = FALSE;
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc, "Grab stale cleared");
+}
+
 static void xf_railplus_focus_sync_confirm(xfContext* xfc)
 {
 	if (!xfc || !xfc->display)
 		return;
-	xfc->railplusFocusCheck = FALSE;
-	if (!xf_railplus_focus_sync(xfc) || !xfc->remote_app)
+	if (!xfc->railplusFocusCheck)
 		return;
-	if (!xfc->rail || !xfc->rail->ClientActivate || !xfc->railWindows)
+
+	const UINT64 now = xf_railplus_focus_now_ms();
+	if ((xfc->railplusFocusDeadline != 0) && (now < xfc->railplusFocusDeadline))
 		return;
+
+	if (!xf_railplus_focus_sync(xfc) || !xfc->remote_app || !xfc->rail ||
+	    !xfc->rail->ClientActivate || !xfc->railWindows)
+	{
+		xf_railplus_focus_sync_clear(xfc);
+		return;
+	}
+
+	xf_railplus_focus_grab_stale(xfc, now);
+	xfc->railplusFocusAttempts++;
 
 	Window focus = None;
 	int revert = 0;
 	XGetInputFocus(xfc->display, &focus, &revert);
 	if ((focus == None) || (focus == PointerRoot))
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "focus-none");
 		return;
+	}
 
 	Window focusApp = None;
 	const xfFocusScope focusScope = xf_railplus_focus_scope(xfc, focus, &focusApp);
 	if (focusScope == XF_FOCUS_SCOPE_UNCERTAIN)
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "focus-uncertain");
 		return;
+	}
 	if (focusScope == XF_FOCUS_SCOPE_SESSION)
 	{
-		if (focusApp == None)
-			return;
-		if (!xfc->railplusFocusSyncInactive)
+		if (xfc->railplusFocusGrab)
 		{
-			xfc->railplusFocusSyncWindow = focusApp;
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc,
+				                      "Sync drop reason=grab scope=session id=%" PRIu32,
+				                      xf_railplus_focus_window_id(xfc, focus));
+			xf_railplus_focus_sync_clear(xfc);
 			return;
 		}
-		if (xf_rail_send_activate(xfc, focusApp, TRUE))
+		if (focusApp == None)
+		{
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc,
+				                      "Sync drop reason=session-unknown id=%" PRIu32,
+				                      xf_railplus_focus_window_id(xfc, focus));
+			xf_railplus_focus_sync_clear(xfc);
+			return;
+		}
+		if (!xfc->railplusFocusSyncInactive)
+		{
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc,
+				                      "Sync drop reason=session-active id=%" PRIu32,
+				                      xf_railplus_focus_window_id(xfc, focus));
+			xf_railplus_focus_sync_clear(xfc);
+			return;
+		}
+		const BOOL restored = xf_rail_send_activate(xfc, focusApp, TRUE);
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc,
+			                      "Sync restore result=%s attempts=%" PRIu32 " window_id=%" PRIu32,
+			                      restored ? "ok" : "fail", xfc->railplusFocusAttempts,
+			                      xf_railplus_focus_window_id(xfc, focusApp));
+		if (restored)
 		{
 			xfc->railplusFocusSyncInactive = FALSE;
 			xfc->railplusFocusSyncWindow = focusApp;
+			xf_railplus_focus_sync_clear(xfc);
 		}
+		else
+			xf_railplus_focus_sync_retry(xfc, now, "restore-send-failed");
+		return;
+	}
+
+	if (xfc->railplusFocusGrab)
+	{
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc, "Sync drop reason=grab scope=external");
+		xf_railplus_focus_sync_clear(xfc);
 		return;
 	}
 
 	Window active = None;
 	if (!xf_railplus_focus_net_active(xfc, &active))
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "net-active-unavailable");
 		return;
+	}
 
 	BOOL related = FALSE;
 	if (!xf_railplus_focus_related(xfc, focus, active, &related))
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "related-query-failed");
 		return;
+	}
 	if (!related)
 	{
-		if (!xf_railplus_focus_related(xfc, active, focus, &related) || !related)
+		if (!xf_railplus_focus_related(xfc, active, focus, &related))
+		{
+			xf_railplus_focus_sync_retry(xfc, now, "active-query-failed");
 			return;
+		}
+		if (!related)
+		{
+			xf_railplus_focus_sync_retry(xfc, now, "net-active-mismatch");
+			return;
+		}
 	}
 
 	Window activeApp = None;
 	if (xf_railplus_focus_scope(xfc, active, &activeApp) != XF_FOCUS_SCOPE_OTHER)
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "net-active-internal");
 		return;
+	}
 
 	const Window target = xfc->railplusFocusSyncWindow;
-	if ((target == None) || xfc->railplusFocusSyncInactive)
+	if (target == None)
+	{
+		xf_railplus_focus_sync_retry(xfc, now, "no-target");
 		return;
-	if (xf_rail_send_activate(xfc, target, FALSE))
+	}
+	if (xfc->railplusFocusSyncInactive)
+	{
+		xf_railplus_focus_sync_clear(xfc);
+		return;
+	}
+	const BOOL sent = xf_rail_send_activate(xfc, target, FALSE);
+	if (xf_railplus_focus_diag(xfc))
+		xf_railplus_focus_log(xfc,
+		                      "Sync deactivate result=%s attempts=%" PRIu32
+		                      " focus_id=%" PRIu32 " target_id=%" PRIu32,
+		                      sent ? "ok" : "fail", xfc->railplusFocusAttempts,
+		                      xf_railplus_focus_window_id(xfc, focus),
+		                      xf_railplus_focus_window_id(xfc, target));
+	if (sent)
+	{
 		xfc->railplusFocusSyncInactive = TRUE;
+		xf_railplus_focus_sync_clear(xfc);
+	}
+	else
+		xf_railplus_focus_sync_retry(xfc, now, "deactivate-send-failed");
+}
+
+DWORD xf_event_focus_sync_timeout(xfContext* xfc)
+{
+	if (!xfc || !xfc->railplusFocusCheck)
+		return INFINITE;
+	if (!xf_railplus_focus_sync(xfc) || !xfc->remote_app)
+		return INFINITE;
+	const UINT64 now = xf_railplus_focus_now_ms();
+	if ((xfc->railplusFocusDeadline == 0) || (now >= xfc->railplusFocusDeadline))
+		return 0;
+	UINT64 remain = xfc->railplusFocusDeadline - now;
+	if (remain > 1000ULL)
+		remain = 1000ULL;
+	return (DWORD)remain;
+}
+
+void xf_event_focus_sync_poll(xfContext* xfc)
+{
+	if (!xfc)
+		return;
+	xf_railplus_focus_sync_confirm(xfc);
 }
 
 static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL app)
 {
+	const BOOL sync = xf_railplus_focus_sync(xfc) && xfc->remote_app;
 	if (xf_railplus_focus_diag(xfc))
-		xf_railplus_focus_log(xfc, "FocusIn id=%" PRIu32 " mode=%d detail=%d",
+		xf_railplus_focus_log(xfc, "FocusIn id=%" PRIu32 " mode=%d detail=%d sync=%d grab=%d",
 		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
-		                      event->detail);
+		                      event->detail, sync ? 1 : 0, xfc->railplusFocusGrab ? 1 : 0);
+	if (event->mode == NotifyUngrab)
+	{
+		if (xfc->railplusFocusGrab)
+		{
+			xfc->railplusFocusGrab = FALSE;
+			xfc->railplusFocusGrabSince = 0;
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Grab end mode=FocusIn/Ungrab");
+		}
+		if (sync)
+			xf_railplus_focus_sync_request(xfc);
+	}
 	if (event->mode == NotifyGrab)
+	{
+		if (sync)
+		{
+			xfc->railplusFocusGrab = TRUE;
+			xfc->railplusFocusGrabSince = xf_railplus_focus_now_ms();
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Grab start mode=FocusIn/Grab");
+		}
 		return TRUE;
+	}
 
-	if (xf_railplus_focus_sync(xfc) && xfc->remote_app && (event->mode == NotifyNormal))
-		xfc->railplusFocusCheck = TRUE;
+	if (sync && (event->mode == NotifyNormal))
+	{
+		Window focusApp = None;
+		if ((xf_railplus_focus_scope(xfc, event->window, &focusApp) == XF_FOCUS_SCOPE_SESSION) &&
+		    xfc->railplusFocusGrab)
+		{
+			xfc->railplusFocusGrab = FALSE;
+			xfc->railplusFocusGrabSince = 0;
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Grab end mode=FocusIn/Normal");
+		}
+		xf_railplus_focus_sync_request(xfc);
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc, "Sync request source=FocusIn id=%" PRIu32,
+			                      xf_railplus_focus_window_id(xfc, event->window));
+	}
 
 	xfc->focused = TRUE;
 	/* RemoteApp focus can return without the FocusOut that releases forwarded keys, for
@@ -916,21 +1141,49 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 
 static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL app)
 {
+	const BOOL sync = xf_railplus_focus_sync(xfc) && xfc->remote_app;
 	if (xf_railplus_focus_diag(xfc))
-		xf_railplus_focus_log(xfc, "FocusOut id=%" PRIu32 " mode=%d detail=%d",
+		xf_railplus_focus_log(xfc, "FocusOut id=%" PRIu32 " mode=%d detail=%d sync=%d grab=%d",
 		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
-		                      event->detail);
+		                      event->detail, sync ? 1 : 0, xfc->railplusFocusGrab ? 1 : 0);
 	if (event->mode == NotifyUngrab)
+	{
+		if (xfc->railplusFocusGrab)
+		{
+			xfc->railplusFocusGrab = FALSE;
+			xfc->railplusFocusGrabSince = 0;
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Grab end mode=FocusOut/Ungrab");
+		}
 		return TRUE;
+	}
+	if (sync && ((event->mode == NotifyGrab) || (event->mode == NotifyWhileGrabbed)))
+	{
+		xfc->railplusFocusGrab = TRUE;
+		xfc->railplusFocusGrabSince = xf_railplus_focus_now_ms();
+		if (xf_railplus_focus_diag(xfc))
+			xf_railplus_focus_log(xfc, "Grab start mode=FocusOut/%d", event->mode);
+	}
 
-	if (xf_railplus_focus_sync(xfc) && xfc->remote_app && (event->mode == NotifyNormal))
+	if (sync && (event->mode == NotifyNormal))
 	{
 		Window appWindowHandle = None;
 		if ((xf_railplus_focus_scope(xfc, event->window, &appWindowHandle) ==
 		     XF_FOCUS_SCOPE_SESSION) &&
 		    (appWindowHandle != None))
 			xfc->railplusFocusSyncWindow = appWindowHandle;
-		xfc->railplusFocusCheck = TRUE;
+		if (xfc->railplusFocusGrab)
+		{
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Sync request skipped source=FocusOut reason=grab");
+		}
+		else
+		{
+			xf_railplus_focus_sync_request(xfc);
+			if (xf_railplus_focus_diag(xfc))
+				xf_railplus_focus_log(xfc, "Sync request source=FocusOut id=%" PRIu32,
+				                      xf_railplus_focus_window_id(xfc, event->window));
+		}
 	}
 
 	xfc->focused = FALSE;
@@ -1663,8 +1916,6 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 	}
 
 	LogDynAndXSync(xfc->log, xfc->display, FALSE);
-	if (xfc->railplusFocusCheck)
-		xf_railplus_focus_sync_confirm(xfc);
 	return status;
 }
 

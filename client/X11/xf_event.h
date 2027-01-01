@@ -38,6 +38,12 @@ BOOL xf_event_update_screen(freerdp* instance);
 void xf_event_SendClientEvent(xfContext* xfc, xfWindow* window, Atom atom, unsigned int numArgs,
                               ...);
 
+/* RAILPLUS_FOCUS=sync: non-blocking bounded recheck driven by the X event batch end and the
+ * main loop wait timeout. Anonymous diagnostics only. */
+DWORD xf_event_focus_sync_timeout(xfContext* xfc);
+void xf_event_focus_sync_poll(xfContext* xfc);
+void xf_event_focus_sync_reset(xfContext* xfc, const char* reason);
+
 void xf_event_adjust_coordinates(xfContext* xfc, int* x, int* y);
 void xf_adjust_coordinates_to_screen(xfContext* xfc, UINT32* x, UINT32* y);
 

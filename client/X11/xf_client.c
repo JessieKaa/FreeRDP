@@ -560,6 +560,14 @@ static BOOL xf_process_x_events(freerdp* instance)
 			break;
 	}
 
+	/* RAILPLUS_FOCUS=sync: recheck once per batch, never inside the per-event path. */
+	if (status && xfc->railplusFocusCheck)
+	{
+		xf_lock_x11(xfc);
+		xf_event_focus_sync_poll(xfc);
+		xf_unlock_x11(xfc);
+	}
+
 	return status;
 }
 
@@ -1536,6 +1544,13 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 			xf_floatbar_hide_and_show(xfc->window->floatbar);
 			timeout = xf_floatbar_get_wait_timeout(xfc->window->floatbar);
 		}
+		{
+			/* Bounded, non-blocking wake-up for a pending focus sync recheck. */
+			const DWORD focusTimeout = xf_event_focus_sync_timeout(xfc);
+			if ((focusTimeout != INFINITE) &&
+			    ((timeout == INFINITE) || (focusTimeout < timeout)))
+				timeout = focusTimeout;
+		}
 
 		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
 
@@ -1546,6 +1561,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 			if (!freerdp_check_event_handles(context))
 			{
 				const BOOL reconnected = client_auto_reconnect_ex(instance, handle_window_events);
+				xf_event_focus_sync_reset(xfc, "reconnect");
 				xf_reconnect_close(xfc);
 				if (reconnected)
 					continue;
@@ -1592,6 +1608,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 
 disconnect:
 
+	xf_event_focus_sync_reset(xfc, "disconnect");
 	freerdp_disconnect(instance);
 end:
 	ExitThread(exit_code);

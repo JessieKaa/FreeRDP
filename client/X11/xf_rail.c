@@ -2224,6 +2224,10 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	xfc->railplusFocusSyncInactive = FALSE;
 	xfc->railplusFocusSyncWindow = None;
 	xfc->railplusFocusNetActive = None;
+	xfc->railplusFocusDeadline = 0;
+	xfc->railplusFocusAttempts = 0;
+	xfc->railplusFocusGrab = FALSE;
+	xfc->railplusFocusGrabSince = 0;
 	xf_rail_register_update_callbacks(context->update);
 	rail->custom = (void*)xfc;
 	rail->ServerExecuteResult = xf_rail_server_execute_result;
@@ -2287,6 +2291,10 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 	xfc->railplusFocusSyncInactive = FALSE;
 	xfc->railplusFocusSyncWindow = None;
 	xfc->railplusFocusNetActive = None;
+	xfc->railplusFocusDeadline = 0;
+	xfc->railplusFocusAttempts = 0;
+	xfc->railplusFocusGrab = FALSE;
+	xfc->railplusFocusGrabSince = 0;
 	xf_unlock_x11(xfc);
 
 	return 1;
