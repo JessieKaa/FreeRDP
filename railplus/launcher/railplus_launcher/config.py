@@ -82,6 +82,7 @@ class Target:
 class RemoteApp:
     program: str
     args: Tuple[str, ...] = ()
+    name: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -189,13 +190,17 @@ def _parse_target(raw: Any) -> Target:
 
 
 def _parse_remote_app(raw: Any) -> RemoteApp:
-    data = _require_dict(raw, "remote_app", frozenset({"program", "args"}))
+    data = _require_dict(raw, "remote_app", frozenset({"program", "args", "name"}))
     if "program" not in data:
         raise ConfigError("remote_app.program: required")
     program = _require_str(data["program"], "remote_app.program")
     _check_no_unsafe_chars(program, "remote_app.program")
     if program.startswith("/"):
         raise ConfigError("remote_app.program: must be a remote application path")
+    name = data.get("name")
+    if name is not None:
+        name = _require_str(name, "remote_app.name")
+        _check_no_unsafe_chars(name, "remote_app.name")
     args_raw = data.get("args", [])
     if not isinstance(args_raw, list):
         raise ConfigError("remote_app.args: must be a list of strings")
@@ -207,7 +212,7 @@ def _parse_remote_app(raw: Any) -> RemoteApp:
         if token.startswith("/"):
             raise ConfigError(f"{what}: option-like tokens are not allowed")
         args.append(token)
-    return RemoteApp(program=program, args=tuple(args))
+    return RemoteApp(program=program, args=tuple(args), name=name)
 
 
 def _parse_display(raw: Any) -> str:

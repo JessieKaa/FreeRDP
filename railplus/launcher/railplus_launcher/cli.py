@@ -20,10 +20,10 @@ from .environment import (
 )
 from .session import (
     LockBusy,
+    SessionProbeError,
     TargetLock,
-    _ancestor_pids,
     default_state_dir,
-    find_active_session,
+    find_active_connections,
 )
 
 EXIT_OK = 0
@@ -32,6 +32,7 @@ EXIT_SESSION_EXISTS = 3
 EXIT_LOCK_BUSY = 4
 EXIT_BINARY_MISSING = 5
 EXIT_EXEC_FAILED = 126
+EXIT_SESSION_PROBE = 6
 
 
 def default_binary() -> str:
@@ -105,7 +106,7 @@ def main(
     err = sys.stderr if stderr is None else stderr
     base_env = dict(os.environ if env is None else env)
     binary_path = os.path.abspath(binary or default_binary())
-    proc_root = proc_root or base_env.get("RAILPLUS_LAUNCHER_PROC_ROOT") or "/proc"
+    proc_root = proc_root or "/proc"
     state_dir = state_dir or default_state_dir(base_env)
     exec_func = exec_func or os.execve
 
@@ -149,23 +150,29 @@ def main(
         return EXIT_LOCK_BUSY
 
     try:
-        excluded = {os.getpid()} | _ancestor_pids(proc_root, os.getpid())
-        active = find_active_session(
+        active = find_active_connections(
             proc_root,
             profile.target.host,
             profile.target.port,
-            exclude_pids=excluded,
         )
-        if active is not None:
-            print(
-                "railplus-launch: an active local RDP session to "
-                f"{profile.target.host}:{profile.target.port} already exists "
-                f"(pid {active.pid}, {active.client}); refusing to disturb it",
-                file=err,
-            )
-            lock.release()
-            return EXIT_SESSION_EXISTS
+    except SessionProbeError as exc:
+        print(f"railplus-launch: {exc}", file=err)
+        lock.release()
+        return EXIT_SESSION_PROBE
 
+    if active:
+        first = active[0]
+        print(
+            "railplus-launch: an active local RDP connection to "
+            f"{profile.target.host}:{profile.target.port} already exists "
+            f"({first.proto} {first.remote_ip}:{first.remote_port} {first.state}); "
+            "refusing to disturb it",
+            file=err,
+        )
+        lock.release()
+        return EXIT_SESSION_EXISTS
+
+    try:
         if args.dry_run:
             print(
                 json.dumps(

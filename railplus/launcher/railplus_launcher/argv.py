@@ -33,11 +33,12 @@ class UnsafeArgumentError(ValueError):
 
 
 def _app_option(profile: Profile) -> str:
-    program = profile.remote_app.program
-    value = f"/app:program:{program}"
+    parts = [f"program:{profile.remote_app.program}"]
+    if profile.remote_app.name:
+        parts.append(f"name:{profile.remote_app.name}")
     if profile.remote_app.args:
-        value += ",cmd:" + " ".join(profile.remote_app.args)
-    return value
+        parts.append("cmd:" + " ".join(profile.remote_app.args))
+    return "/app:" + ",".join(parts)
 
 
 def _certificate_option(profile: Profile) -> List[str]:
@@ -77,11 +78,12 @@ def build_argv(binary: str, profile: Profile, *, shadow_enabled: bool = False) -
     argv.append(_app_option(profile))
     argv.append(f"/gdi:{profile.gdi}")
     if profile.audio.output:
-        argv.append("+sound")
+        argv.append("/sound")
     if profile.audio.microphone:
-        argv.append("+microphone")
-    if profile.clipboard:
-        argv.append("+clipboard")
+        argv.append("/microphone")
+    # Clipboard redirection defaults to enabled in xfreerdp3, so disabling it
+    # must be explicit with -clipboard.
+    argv.append("/clipboard" if profile.clipboard else "-clipboard")
     argv.extend(_certificate_option(profile))
     if profile.username:
         argv.append(f"/u:{profile.username}")

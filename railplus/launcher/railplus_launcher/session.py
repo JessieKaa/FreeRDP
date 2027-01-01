@@ -1,36 +1,33 @@
 """Active-session detection and per-target mutual exclusion.
 
-Detection works by scanning process command lines (default /proc) for
-FreeRDP-family clients that are connected to the same host:port. Exclusion
-uses an advisory file lock per target which is kept open across exec(), so the
-lock lives exactly as long as the launched xfreerdp3 process.
+Detection reads /proc/net/tcp and /proc/net/tcp6 and looks for active
+(ESTABLISHED / SYN_SENT) connections whose remote endpoint is the target
+host:port. This is client agnostic, so it also catches Remmina and other RDP
+clients. Failure to read the connection tables is reported explicitly.
+
+Exclusion uses an advisory file lock per target which is kept open across
+exec(), so the lock lives exactly as long as the launched xfreerdp3 process.
 """
 
 from __future__ import annotations
 
 import errno
 import fcntl
+import ipaddress
 import os
 import re
+import socket
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 DEFAULT_RDP_PORT = 3389
 
-# Client executables treated as local RDP/RAIL clients during detection.
-_CLIENT_BASENAMES = frozenset(
-    {
-        "xfreerdp",
-        "xfreerdp3",
-        "wlfreerdp",
-        "wlfreerdp3",
-        "sdl-freerdp",
-        "sdl-freerdp3",
-        "railplus-launch",
-        "railplus-launch.py",
-    }
-)
-_CLIENT_PREFIXES = ("xfreerdp", "wlfreerdp", "sdl-freerdp")
+# TCP states treated as active connections (from include/net/tcp_states.h).
+_ACTIVE_TCP_STATES = {
+    "01": "ESTABLISHED",
+    "02": "SYN_SENT",
+}
+_TCP_FILES = ("tcp", "tcp6")
 
 
 class SessionConflict(RuntimeError):
@@ -41,162 +38,153 @@ class LockBusy(SessionConflict):
     """Raised when another launcher instance holds the target lock."""
 
 
+class SessionProbeError(RuntimeError):
+    """Raised when active-connection detection is not possible."""
+
+
 @dataclass(frozen=True)
-class ActiveSession:
-    pid: int
-    host: str
-    port: int
-    client: str
+class ActiveConnection:
+    proto: str
+    remote_ip: str
+    remote_port: int
+    state: str
 
 
-def normalize_host(host: str) -> str:
-    h = host.strip().lower()
-    if h in ("localhost", "::1"):
-        return "127.0.0.1"
-    return h
+def _decode_v4(hexstr: str) -> str:
+    raw = int(hexstr, 16).to_bytes(4, "little")
+    return str(ipaddress.IPv4Address(raw))
 
 
-def _is_client_name(name: str) -> bool:
-    base = os.path.basename(name).lower()
-    if base in _CLIENT_BASENAMES:
-        return True
-    return any(base.startswith(prefix) for prefix in _CLIENT_PREFIXES)
+def _decode_v6(hexstr: str) -> str:
+    if len(hexstr) != 32:
+        raise ValueError("invalid IPv6 address")
+    raw = b"".join(
+        int(hexstr[i : i + 8], 16).to_bytes(4, "little") for i in range(0, 32, 8)
+    )
+    return str(ipaddress.IPv6Address(raw))
 
 
-def _parse_host_port(value: str) -> Optional[Tuple[str, int]]:
-    value = value.strip()
-    if not value:
-        return None
-    host = value
-    port = DEFAULT_RDP_PORT
-    if ":" in value and not value.startswith("["):
-        host, _, port_str = value.rpartition(":")
-        if not port_str.isdigit():
-            return None
-        port = int(port_str)
-    elif value.startswith("[") and "]:" in value:
-        host, _, port_str = value.partition("]:")
-        host = host[1:]
-        if not port_str.isdigit():
-            return None
-        port = int(port_str)
-    if not host or not (1 <= port <= 65535):
-        return None
-    return normalize_host(host), port
-
-
-def parse_client_target(argv: Iterable[str]) -> Optional[Tuple[str, int]]:
-    """Extract (host, port) from an xfreerdp-family command line, if present."""
-    tokens = list(argv)
-    if not tokens or not _is_client_name(tokens[0]):
-        return None
-    for token in tokens[1:]:
-        if not isinstance(token, str):
-            continue
-        raw = token
-        if raw.startswith("/v:"):
-            raw = raw[3:]
-        elif raw.startswith("v:"):
-            raw = raw[2:]
-        elif raw.startswith("--v:"):
-            raw = raw[4:]
-        else:
-            continue
-        parsed = _parse_host_port(raw)
-        if parsed is not None:
-            return parsed
-    return None
-
-
-def _read_cmdline(proc_root: str, pid: int) -> Optional[List[str]]:
-    path = os.path.join(proc_root, str(pid), "cmdline")
+def _canonical_ip(addr: str) -> Optional[str]:
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except OSError:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
         return None
-    if not data:
-        return None
-    parts = [p.decode("utf-8", "surrogateescape") for p in data.split(b"\0") if p]
-    return parts or None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return "::ffff:" + str(ip.ipv4_mapped)
+    return str(ip)
 
 
-def _iter_pids(proc_root: str) -> Iterable[int]:
-    try:
-        entries = os.scandir(proc_root)
-    except OSError:
-        return
-    with entries:
-        for entry in entries:
-            if entry.name.isdigit():
-                yield int(entry.name)
-
-
-def scan_active_sessions(proc_root: str = "/proc") -> List[ActiveSession]:
-    sessions: List[ActiveSession] = []
-    for pid in sorted(_iter_pids(proc_root)):
-        argv = _read_cmdline(proc_root, pid)
-        if not argv:
-            continue
-        target = parse_client_target(argv)
-        if target is None:
-            continue
-        sessions.append(
-            ActiveSession(
-                pid=pid,
-                host=target[0],
-                port=target[1],
-                client=os.path.basename(argv[0]),
-            )
-        )
-    return sessions
-
-
-def _ancestor_pids(proc_root: str, pid: int) -> Set[int]:
-    result: Set[int] = set()
-    current = pid
-    for _ in range(64):
-        stat_path = os.path.join(proc_root, str(current), "stat")
-        try:
-            with open(stat_path, "r", encoding="utf-8", errors="replace") as fh:
-                data = fh.read()
-        except OSError:
-            break
-        # Format: pid (comm) state ppid ...
-        idx = data.rfind(")")
-        if idx < 0:
-            break
-        fields = data[idx + 2 :].split()
-        if len(fields) < 2:
-            break
-        try:
-            ppid = int(fields[1])
-        except ValueError:
-            break
-        if ppid <= 1 or ppid == current:
-            break
-        if ppid in result:
-            break
-        result.add(ppid)
-        current = ppid
+def _with_mapped(addr: str) -> Set[str]:
+    result = {addr}
+    ip = ipaddress.ip_address(addr)
+    if isinstance(ip, ipaddress.IPv4Address):
+        result.add("::ffff:" + str(ip))
+    elif ip.ipv4_mapped is not None:
+        result.add(str(ip.ipv4_mapped))
     return result
 
 
-def find_active_session(
+def resolve_target_addresses(host: str, port: int) -> Set[str]:
+    """Resolve host to canonical IP strings, including IPv4-mapped forms."""
+    host = host.strip()
+    if host.lower() == "localhost":
+        return {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise SessionProbeError(
+                f"cannot resolve target host '{host}' for connection detection: {exc}"
+            ) from exc
+        result: Set[str] = set()
+        for info in infos:
+            addr = info[4][0]
+            canonical = _canonical_ip(addr)
+            if canonical:
+                result |= _with_mapped(canonical)
+        if not result:
+            raise SessionProbeError(f"target host '{host}' resolved to no usable address")
+        return result
+    return _with_mapped(str(ip))
+
+
+def _read_tcp_table(proc_root: str, name: str) -> Optional[str]:
+    path = os.path.join(proc_root, "net", name)
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SessionProbeError(f"cannot read {path}: {exc}") from exc
+
+
+def parse_tcp_table(text: str, proto: str) -> List[ActiveConnection]:
+    entries: List[ActiveConnection] = []
+    decode = _decode_v4 if proto == "tcp" else _decode_v6
+    for line in text.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            _local_ip_hex, _local_port_hex = fields[1].split(":")
+            rem_hex, rem_port_hex = fields[2].split(":")
+            state_hex = fields[3]
+            state = _ACTIVE_TCP_STATES.get(state_hex.upper())
+            if state is None:
+                continue
+            remote_ip = decode(rem_hex)
+            remote_port = int(rem_port_hex, 16)
+        except (ValueError, IndexError):
+            continue
+        if not (1 <= remote_port <= 65535):
+            continue
+        try:
+            canonical = _canonical_ip(remote_ip)
+        except ValueError:
+            continue
+        if canonical is None:
+            continue
+        entries.append(
+            ActiveConnection(
+                proto=proto,
+                remote_ip=canonical,
+                remote_port=remote_port,
+                state=state,
+            )
+        )
+    return entries
+
+
+def find_active_connections(
     proc_root: str,
     host: str,
     port: int,
-    *,
-    exclude_pids: Optional[Set[int]] = None,
-) -> Optional[ActiveSession]:
-    want_host = normalize_host(host)
-    excluded = set(exclude_pids or ())
-    for session in scan_active_sessions(proc_root):
-        if session.pid in excluded:
-            continue
-        if session.port == port and session.host == want_host:
-            return session
-    return None
+) -> List[ActiveConnection]:
+    """Return active TCP connections whose remote endpoint is host:port.
+
+    Raises SessionProbeError when neither /proc/net/tcp nor /proc/net/tcp6 can
+    be read, or when the target cannot be resolved.
+    """
+    tables: List[Tuple[str, str]] = []
+    for name in _TCP_FILES:
+        text = _read_tcp_table(proc_root, name)
+        if text is not None:
+            tables.append((name, text))
+    if not tables:
+        raise SessionProbeError(
+            f"cannot read {os.path.join(proc_root, 'net', 'tcp')} or "
+            f"{os.path.join(proc_root, 'net', 'tcp6')}; connection detection unavailable"
+        )
+    targets = resolve_target_addresses(host, port)
+    matches: List[ActiveConnection] = []
+    for proto, text in tables:
+        for entry in parse_tcp_table(text, proto):
+            if entry.remote_port == port and entry.remote_ip in targets:
+                matches.append(entry)
+    return matches
 
 
 def default_state_dir(env: Optional[dict] = None) -> str:
@@ -211,7 +199,7 @@ def default_state_dir(env: Optional[dict] = None) -> str:
 
 
 def _lock_path(state_dir: str, host: str, port: int) -> str:
-    safe_host = re.sub(r"[^A-Za-z0-9._-]", "_", normalize_host(host))
+    safe_host = re.sub(r"[^A-Za-z0-9._-]", "_", host.strip().lower())
     return os.path.join(state_dir, f"{safe_host}_{port}.lock")
 
 
