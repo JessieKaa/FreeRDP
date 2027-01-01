@@ -169,12 +169,13 @@ int main(void)
 		CHECK(w.surfaceStale == TRUE);
 	}
 
-	/* Explicit first WINDOW_HIDE order after a provisional create defers the
-	 * allocation and counts one deferred allocation, not a create/free pair. */
+	/* A hidden helper with a matching surface can defer a new allocation. */
 	{
 		resetCounters(&xfc);
 		xfAppWindow w = makeAux(&xfc);
-		w.pixmapCreatePending = TRUE;
+		w.surfaceId = 5;
+		mockSurface.windowMapped = TRUE;
+		mockSurface.windowId = w.windowId;
 		w.surfaceStale = TRUE;
 		const BOOL redraw = xf_ShowWindow(&xfc, &w, WINDOW_HIDE);
 		CHECK(!redraw);
@@ -215,6 +216,10 @@ int main(void)
 		xfAppWindow w = makeAux(&xfc);
 		w.pixmap = 123;
 		w.surfaceId = 5;
+		w.is_mapped = TRUE;
+		xf_AppWindowReclaimHiddenPixmap(&xfc, &w);
+		CHECK(w.pixmap == 123 && freeCalls == 0);
+		w.is_mapped = FALSE;
 		memset(&mockSurface, 0, sizeof(mockSurface));
 		mockSurface.windowMapped = TRUE;
 		mockSurface.windowId = w.windowId;

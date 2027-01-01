@@ -1,21 +1,30 @@
-# RailPlus 3.35.1-rp7（X11 性能分析版）
+# RailPlus 3.35.1-rp8（X11 批处理试用版）
 
 [版本变更记录、已知限制与资源基线](CHANGELOG.md)
 
-`railplus/rp7` 从 rp6 `52bbeab` 分出，保留托盘、候选框、边框和绘制行为。运行源码根目录的 `railplus/build.sh` 和 `railplus/test.sh`，默认使用 `~/application/freerdp-railplus/build-rp7` 和 `releases/3.35.1-rp7`。本机入口 `wecom-rp7` 链接到 `rp7/railplus/launcher/wecom-rp7`。启动器直接指定版本，独立于 `current`。
+`railplus/rp8` 从 rp7 `98b13d6` 分出。运行源码根目录的 `railplus/build.sh` 和 `railplus/test.sh`，默认使用 `~/application/freerdp-railplus/build-rp8` 和 `releases/3.35.1-rp8`。本机入口 `wecom-rp8` 链接到 `rp8/railplus/launcher/wecom-rp8`，独立于 `current`。
 
-正常断开旧连接后，在桌面终端运行下列一条命令。保持单个连接，回退时正常断开再运行 `~/application/freerdp-railplus/wecom-rp6`。
+正常断开旧连接后，在桌面终端运行下列一条命令。保持单个连接，回退时正常断开再运行 `~/application/freerdp-railplus/wecom-rp7`。
 
 ```sh
-~/application/freerdp-railplus/wecom-rp7
+~/application/freerdp-railplus/wecom-rp8
 ```
 
-`wecom-rp7` 专用入口默认开启性能统计，追加数字汇总至 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp7-perf.log`（0600）。`RAILPLUS_PERF=0` 关闭统计和文件输出。客户端自身及通用入口仍默认关闭。专用入口支持 `RAILPLUS_DOMAIN` 和 `RAILPLUS_PASSWORD`，见[环境凭据使用说明](launcher/README.md#wecom-rp7)。
+- 默认 `RAILPLUS_BATCH_SYNC=1`：RemoteApp 每 32 个到达同步点的事件或队列排空时同步。用 `RAILPLUS_BATCH_SYNC=0` 启动同一版本可比较逐事件模式；比较时保持其余开关不变。
+- `RAILPLUS_LAZY_PIXMAP=0`：实验项。设为 1 仅尝试回收未映射、面积至少 262144 像素且有对应 GFX surface 的大型辅助窗缓冲。首次分配不推迟。恢复依赖 surface 仍可用；若黑窗或残影，断开后关闭此项。
+- `RAILPLUS_MERGE_DIRTY=0`：实验项。设为 1 尝试合并单个 GFX surface 内最多 128 个完全重复或严格相邻的矩形，不扩展像素覆盖范围。
+
+`wecom-rp8` 专用入口默认开启性能统计，追加数字汇总至 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp8-perf.log`（0600）。`RAILPLUS_PERF=0` 仅关闭统计和文件输出。客户端自身及通用入口仍默认关闭。凭据使用见[启动器说明](launcher/README.md#wecom-rp8)。
 
 启用时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
 
 | 字段 | 如何理解 |
 | --- | --- |
+| `batch` / `lazy` / `merge` | 三个实验开关的有效值。 |
+| `defer_sync` / `sync_us` / `sync_max_us` / `sync_slow` | 延后同步的事件数（不是节省的次数）、显式同步累计和最大耗时（微秒）、至少 1 ms 的次数。 |
+| `frames` / `frame_us` / `frame_max_us` / `frame_slow` | GFX 窗口更新或传统 GDI 绘制批次的次数、累计与最大耗时（微秒）、至少 16 ms 的次数。不是屏幕帧率或端到端延迟。 |
+| `pixmap_defer` / `pixmap_reclaim` | 推迟的缓冲分配与实际回收次数。 |
+| `dirty_in` / `dirty_out` | 有远端损伤的 GFX 绘制批次在合并前后提交的矩形数量（全量重绘替换后统计）。 |
 | `ms` | 本次实际时长（毫秒）。每秒速率 = 区间计数 × 1000 / ms。 |
 | `mapped` / `hidden` | 汇总时已映射和未映射的 RAIL 窗口数。透明遮蔽的候选窗仍可处于已映射状态。 |
 | `pixmaps` / `est_bytes` / `hidden_bytes` | RAIL 窗口后备 Pixmap 数量和按宽高、X11 存储位数及行对齐估算的字节数，后者仅统计未映射窗口。缺少格式时字节估算为 0。与 XRes 全客户端归属、物理内存及显存口径不同。 |
