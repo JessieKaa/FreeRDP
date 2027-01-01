@@ -1,39 +1,301 @@
-"""Exercise the actual trial wrapper without a network connection or an RDP process."""
+"""Exercise the actual trial wrapper without a network connection or an RDP process.
+
+Every launch runs ``wecom-rp7`` in a child process with a temporary HOME and a
+fake xfreerdp3 client.  The fake client only reports what it received on
+stdout; secrets are never written to disk by the test.
+"""
+import json
 import os
 from pathlib import Path
-import runpy
+import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
-from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(HERE))
-from railplus_launcher import cli
+SCRIPT = HERE / 'wecom-rp7'
+
+# Runs the real script through runpy while keeping the /proc probe isolated.
+# The script is expected to exec the fake client; that real exec is what lets
+# us verify the inherited /args-from pipe descriptor and the scrubbed env.
+RUNNER = textwrap.dedent(
+    """
+    import os
+    import runpy
+    import sys
+    from unittest.mock import patch
+
+    script = sys.argv[1]
+    extra = sys.argv[2:]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
+    from railplus_launcher import cli
+    sys.argv = [script] + extra
+    with patch.object(cli, 'find_active_connections', return_value=[]):
+        runpy.run_path(script, run_name='__main__')
+    """
+)
+
+STUB_CLIENT = r'''
+import json
+import os
+import re
+import sys
+
+args = sys.argv[1:]
+fds = []
+for arg in args:
+    match = re.fullmatch(r'/args-from:fd:([0-9]+)', arg)
+    if match:
+        fds.append(int(match.group(1)))
+
+pipe_lines = None
+if fds:
+    data = b''
+    while True:
+        chunk = os.read(fds[0], 65536)
+        if not chunk:
+            break
+        data += chunk
+    os.close(fds[0])
+    text = data.decode('utf-8')
+    pipe_lines = text.split('\n')
+    if pipe_lines and pipe_lines[-1] == '':
+        pipe_lines.pop()
+
+payload = {
+    'argv': args,
+    'args_from_fds': fds,
+    'pipe_lines': pipe_lines,
+    'railplus_env': {k: v for k, v in os.environ.items() if k.startswith('RAILPLUS_')},
+}
+sys.stdout.write('\n__STUB__' + json.dumps(payload) + '\n')
+sys.stdout.flush()
+'''
+
+PERF_LINE = re.compile(r'^RAILPLUS_PERF(?: +[A-Za-z_][A-Za-z0-9_]*=[0-9]+)+$')
 
 
 class TestTrial(unittest.TestCase):
-    def test_launch_switches(self):
-        with tempfile.TemporaryDirectory() as home:
-            client = Path(home) / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
-            client.parent.mkdir(parents=True)
-            client.touch(mode=0o700)
-            settings = {'HOME': home, 'RAILPLUS_LAUNCHER_STATE_DIR': home, 'RAILPLUS_TRAY': 'off',
-                        'RAILPLUS_PERF': '1'}
-            with patch.dict(os.environ, settings), patch.object(sys, 'argv', ['wecom-rp7']), \
-                 patch.object(cli, 'find_active_connections', return_value=[]) as probe, \
-                 patch('os.execve') as execute, self.assertRaises(SystemExit) as stop:
-                runpy.run_path(str(HERE / 'wecom-rp7'), run_name='__main__')
-            self.assertEqual(stop.exception.code, 0)
-            probe.assert_called_once_with('/proc', '127.0.0.1', 33389)
-            execute.assert_called_once()
-            binary, args, env = execute.call_args.args
-            self.assertEqual(binary, str(client))
-            self.assertEqual([env['RAILPLUS_' + k] for k in ('TRAY', 'FOCUS', 'SHADOW')],
-                             ['session', 'sync', 'wecom'])
-            self.assertEqual(env['RAILPLUS_IME'], 'wecom')
-            self.assertEqual(env['RAILPLUS_RESTORE'], 'wecom')
-            self.assertEqual(env['RAILPLUS_PERF'], '1')
-            self.assertTrue({'/wm-class:wxwork', '+auto-reconnect', '+dynamic-resolution',
-                             '/sound', '/microphone', '/clipboard', '/gdi:sw'}.issubset(args))
-            self.assertFalse(any(arg.startswith(('/p:', '/cert:ignore')) for arg in args))
+    def make_home(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        client = home / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
+        client.parent.mkdir(parents=True)
+        client.write_text('#!' + sys.executable + '\n' + STUB_CLIENT, encoding='utf-8')
+        client.chmod(0o700)
+        return home, client
+
+    def run_trial(self, home, overrides=None, script_args=()):
+        env = {
+            'HOME': str(home),
+            'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+            'LANG': 'C.UTF-8',
+            'LC_ALL': 'C.UTF-8',
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'RAILPLUS_LAUNCHER_STATE_DIR': str(home),
+            'RAILPLUS_TRAY': 'off',
+        }
+        env.update(overrides or {})
+        command = [sys.executable, '-B', '-c', RUNNER, str(SCRIPT), *script_args]
+        return subprocess.run(
+            command,
+            cwd=str(home),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+        )
+
+    def stub_payload(self, process):
+        self.assertEqual(
+            process.returncode,
+            0,
+            msg='unexpected exit code; stderr=%r' % process.stderr,
+        )
+        lines = [line for line in process.stdout.splitlines() if line.startswith('__STUB__')]
+        self.assertEqual(len(lines), 1, msg='fake client did not report exactly once')
+        return json.loads(lines[0][len('__STUB__'):])
+
+    def assert_launch_env(self, payload, perf):
+        env = payload['railplus_env']
+        self.assertEqual(
+            [env.get('RAILPLUS_' + key) for key in ('TRAY', 'FOCUS', 'SHADOW')],
+            ['session', 'sync', 'wecom'],
+        )
+        self.assertEqual(env.get('RAILPLUS_IME'), 'wecom')
+        self.assertEqual(env.get('RAILPLUS_RESTORE'), 'wecom')
+        self.assertEqual(env.get('RAILPLUS_PERF'), perf)
+
+    def assert_common_switches(self, args):
+        self.assertIn('/u:kai', args)
+        self.assertTrue(
+            {
+                '/wm-class:wxwork',
+                '+auto-reconnect',
+                '+dynamic-resolution',
+                '/sound',
+                '/microphone',
+                '/clipboard',
+                '/gdi:sw',
+            }.issubset(args)
+        )
+
+    def assert_log(self, log):
+        self.assertTrue(log.is_file(), msg='missing perf log at %s' % log)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        content = log.read_text(encoding='utf-8')
+        self.assertTrue(content.strip(), msg='perf log is empty')
+        for line in content.splitlines():
+            self.assertRegex(line, PERF_LINE)
+        self.assertNotIn('RailPlus rp7', content)
+        self.assertNotIn('RAILPLUS_TRAY', content)
+        return content
+
+    def test_default_launch_switches_and_perf_log(self):
+        home, client = self.make_home()
+        xdg = home / 'xdg-state'
+        process = self.run_trial(home, {'XDG_STATE_HOME': str(xdg)})
+        payload = self.stub_payload(process)
+        self.assert_launch_env(payload, '1')
+
+        argv = payload['argv']
+        self.assertIsNone(payload['pipe_lines'])
+        self.assertEqual(payload['args_from_fds'], [])
+        self.assertFalse(any(arg.startswith('/args-from') for arg in argv))
+        self.assert_common_switches(argv)
+        self.assertFalse(
+            any(
+                arg.startswith(('/p:', '/d:', '/cert:ignore'))
+                or '/args-from' in arg.lower()
+                for arg in argv
+            )
+        )
+
+        log = xdg / 'freerdp-railplus/wecom-rp7-perf.log'
+        self.assert_log(log)
+
+        for line in (
+            'RAILPLUS_TRAY=session',
+            'RAILPLUS_FOCUS=sync',
+            'RAILPLUS_SHADOW=wecom',
+            'RAILPLUS_IME=wecom',
+            'RAILPLUS_RESTORE=wecom',
+        ):
+            self.assertIn(line, process.stdout)
+        self.assertIn('RAILPLUS_PERF', process.stdout)
+
+    def test_credentials_use_args_from_pipe_and_scrub_env(self):
+        password = " p@ss:w0rd with spaces !#$%^&*()_+-=[]{};:'\"<>,.?/\\|~ "
+        domain = 'CORP.example'
+        home, client = self.make_home()
+        process = self.run_trial(
+            home,
+            {'RAILPLUS_DOMAIN': domain, 'RAILPLUS_PASSWORD': password},
+        )
+        payload = self.stub_payload(process)
+        self.assert_launch_env(payload, '1')
+
+        argv = payload['argv']
+        args_from = [arg for arg in argv if arg.startswith('/args-from')]
+        self.assertEqual(len(args_from), 1, msg='expected exactly one /args-from argv')
+        self.assertRegex(args_from[0], r'^/args-from:fd:[0-9]+$')
+        self.assertEqual(len(payload['args_from_fds']), 1)
+        self.assertFalse(
+            any(arg.startswith(('/d:', '/p:')) or password in arg or domain in arg for arg in argv)
+        )
+
+        env = payload['railplus_env']
+        self.assertNotIn('RAILPLUS_DOMAIN', env)
+        self.assertNotIn('RAILPLUS_PASSWORD', env)
+        for value in env.values():
+            self.assertNotIn(password, value)
+            self.assertNotIn(domain, value)
+
+        pipe_lines = payload['pipe_lines']
+        self.assertIsNotNone(pipe_lines)
+        self.assertIn('/d:' + domain, pipe_lines)
+        self.assertIn('/p:' + password, pipe_lines)
+        self.assert_common_switches(argv + pipe_lines)
+
+        log = home / '.local/state/freerdp-railplus/wecom-rp7-perf.log'
+        content = self.assert_log(log)
+        self.assertNotIn(password, content)
+        self.assertNotIn(domain, content)
+
+        # The test and the fake client must not leave the password on disk.
+        secret = password.encode('utf-8')
+        for path in home.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(secret, path.read_bytes(), msg='password written to %s' % path)
+
+    def test_domain_or_password_alone_uses_args_from(self):
+        cases = (
+            ('RAILPLUS_PASSWORD', 'only-pw:with space!@#', '/p:only-pw:with space!@#', '/d:'),
+            ('RAILPLUS_DOMAIN', 'ONLY-DOMAIN', '/d:ONLY-DOMAIN', '/p:'),
+        )
+        for key, value, expected, absent_prefix in cases:
+            with self.subTest(key=key):
+                home, client = self.make_home()
+                xdg = home / 'xdg-state'
+                process = self.run_trial(
+                    home,
+                    {'XDG_STATE_HOME': str(xdg), key: value},
+                )
+                payload = self.stub_payload(process)
+                self.assert_launch_env(payload, '1')
+                args_from = [arg for arg in payload['argv'] if arg.startswith('/args-from')]
+                self.assertEqual(len(args_from), 1)
+                self.assertRegex(args_from[0], r'^/args-from:fd:[0-9]+$')
+                self.assertNotIn(key, payload['railplus_env'])
+                pipe_lines = payload['pipe_lines']
+                self.assertIsNotNone(pipe_lines)
+                self.assertIn(expected, pipe_lines)
+                self.assertFalse(any(line.startswith(absent_prefix) for line in pipe_lines))
+                self.assert_common_switches(payload['argv'] + pipe_lines)
+                self.assert_log(xdg / 'freerdp-railplus/wecom-rp7-perf.log')
+
+    def test_perf_off_writes_no_log_but_keeps_terminal_output(self):
+        home, client = self.make_home()
+        xdg = home / 'xdg-state'
+        process = self.run_trial(
+            home,
+            {'XDG_STATE_HOME': str(xdg), 'RAILPLUS_PERF': '0'},
+        )
+        payload = self.stub_payload(process)
+        self.assert_launch_env(payload, '0')
+        self.assertFalse((xdg / 'freerdp-railplus/wecom-rp7-perf.log').exists())
+        self.assertFalse(
+            (home / '.local/state/freerdp-railplus/wecom-rp7-perf.log').exists()
+        )
+        self.assertIn('RAILPLUS_PERF=0', process.stdout)
+
+    def test_rejects_newline_injection(self):
+        for key, value in (
+            ('RAILPLUS_PASSWORD', 'fake\n/p:injected'),
+            ('RAILPLUS_PASSWORD', 'fake\r/p:injected'),
+            ('RAILPLUS_DOMAIN', 'CORP\n/p:injected'),
+            ('RAILPLUS_DOMAIN', 'CORP\r'),
+        ):
+            with self.subTest(key=key, value=value):
+                home, client = self.make_home()
+                process = self.run_trial(home, {key: value})
+                self.assertNotEqual(process.returncode, 0)
+                self.assertNotIn('__STUB__', process.stdout)
+                self.assertNotIn('__STUB__', process.stderr)
+
+    def test_rejects_positional_arguments(self):
+        home, client = self.make_home()
+        process = self.run_trial(home, script_args=('unexpected',))
+        self.assertNotEqual(process.returncode, 0)
+        output = process.stdout + process.stderr
+        self.assertIn('without arguments', output)
+        self.assertNotIn('__STUB__', process.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
