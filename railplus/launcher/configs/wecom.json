@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "profile": "wecom",
+  "description": "WeCom (企业微信) via RailPlus on the local FreeRDP RDP host. Credentials are entered interactively.",
+  "target": {
+    "host": "127.0.0.1",
+    "port": 33389
+  },
+  "remote_app": {
+    "program": "D:\\application\\WXWork\\WXWork.exe"
+  },
+  "display": {
+    "gdi": "sw"
+  },
+  "audio": {
+    "output": true,
+    "microphone": true
+  },
+  "clipboard": true,
+  "certificate": {
+    "mode": "interactive"
+  },
+  "shadow": {
+    "mode": "wecom"
+  }
+}

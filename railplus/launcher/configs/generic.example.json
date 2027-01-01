@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "profile": "generic",
+  "description": "Generic RailPlus remote application example. Copy and edit; never add passwords.",
+  "target": {
+    "host": "127.0.0.1",
+    "port": 3389
+  },
+  "remote_app": {
+    "program": "C:\\Windows\\System32\\notepad.exe",
+    "args": [
+      "C:\\Users\\Public\\notes.txt"
+    ]
+  },
+  "display": {
+    "gdi": "sw"
+  },
+  "audio": {
+    "output": false,
+    "microphone": false
+  },
+  "clipboard": true,
+  "certificate": {
+    "mode": "interactive"
+  }
+}
