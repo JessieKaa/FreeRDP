@@ -567,6 +567,14 @@ BOOL xf_rail_paint_surface(xfContext* xfc, UINT64 windowId, const RECTANGLE_16* 
 		redraw = xf_UpdateWindowArea(xfc, appWindow, updateRect.left, updateRect.top,
 		                             updateRect.right - updateRect.left,
 		                             updateRect.bottom - updateRect.top);
+		/* Classic GDI reports desktop damage, not per-window content. Only accept
+		 * damage confined to this strip; ignore shared desktop/expose repaint. */
+		if (xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle &&
+		    appWindow->surfaceId >= UINT16_MAX && xfc->common.context.gdi &&
+		    !xfc->common.context.gdi->gfx && rect->left >= windowRect.left &&
+		    rect->top >= windowRect.top && rect->right <= windowRect.right &&
+		    rect->bottom <= windowRect.bottom)
+			xf_ime_server_event(xfc, appWindow, XF_IME_PAINT);
 	}
 	rc = TRUE;
 fail:
@@ -691,6 +699,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 
 	surfaceId = appWindow->surfaceId;
 	windowId = appWindow->windowId;
+	BOOL imeResized = FALSE;
 
 	/* Keep track of any position/size update so that we can force a refresh of the window */
 	if ((fieldFlags & WINDOW_ORDER_FIELD_WND_OFFSET) ||
@@ -734,7 +743,11 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		const BOOL degenerate = (newW < 32) || (newH < 32);
 		const BOOL hadSane = (appWindow->windowWidth >= 32) && (appWindow->windowHeight >= 32);
 
-		if ((degenerate && hadSane) || burst)
+		/* A reused IME strip can legitimately change width several times a second. */
+		imeResized = xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle &&
+		             newH == 45 && newW >= 90 && newW <= (UINT32)WidthOfScreen(xfc->screen) &&
+		             newW != appWindow->windowWidth;
+		if ((degenerate && hadSane) || (burst && !imeResized))
 		{
 			WLog_Print(xfc->log, WLOG_DEBUG,
 			           "coalescing RAIL window size %" PRIu32 "x%" PRIu32
@@ -876,13 +889,6 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 			xf_railplus_focus_log(xfc, "Show id=%" PRIu32 " state=%" PRIu32,
 			                      xf_railplus_focus_app_id(xfc, appWindow),
 			                      (UINT32)appWindow->showState);
-		/* A fresh server show/hide supersedes the provisional local selection. */
-		if (xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle)
-		{
-			xfc->railplusImeDismissed = None;
-			if (!xfc->railplusImeExternal || appWindow->showState == WINDOW_HIDE)
-				xf_ime_restore(xfc, appWindow);
-		}
 		if (xf_ShowWindow(xfc, appWindow, WINPR_ASSERTING_INT_CAST(UINT8, appWindow->showState)))
 			redraw = TRUE;
 	}
@@ -950,6 +956,22 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 
 	if (fieldFlags & (WINDOW_ORDER_STATE_NEW | WINDOW_ORDER_FIELD_STYLE))
 		xf_SetWindowStyle(xfc, appWindow, appWindow->dwStyle, appWindow->dwExStyle);
+
+	/* A hide/empty region takes precedence over a resize in the same order. */
+	if (xfc->railplusImeDismissed && xfc->railplusImeDismissed == appWindow->handle)
+	{
+		if ((fieldFlags & WINDOW_ORDER_FIELD_SHOW) && appWindow->showState == WINDOW_HIDE)
+			xf_ime_server_event(xfc, appWindow, XF_IME_HIDE);
+		else if ((fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY) && !appWindow->numVisibilityRects &&
+		         appWindow->rail_state != WINDOW_SHOW_MINIMIZED && !(appWindow->dwStyle & WS_MAXIMIZE))
+			xf_ime_server_event(xfc, appWindow, XF_IME_EMPTY);
+		else if (imeResized)
+			xf_ime_server_event(xfc, appWindow, XF_IME_RESIZE);
+		else if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
+			xf_ime_server_event(xfc, appWindow, XF_IME_SHOW);
+		else if (fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY)
+			xf_ime_server_event(xfc, appWindow, XF_IME_VISIBLE);
+	}
 
 	/* We should only be using the visibility rects for shaping the window */
 	/*if (fieldFlags & WINDOW_ORDER_FIELD_WND_RECTS)

@@ -1904,8 +1904,8 @@ xfAppWindow* xf_AppWindowFromX11WindowFrom(xfContext* xfc, Window wnd, BOOL have
 	return nullptr;
 }
 
-UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL alreadyLocked,
-                                   BOOL keepX11Lock)
+static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alreadyLocked,
+                             BOOL keepX11Lock, BOOL remoteUpdate)
 {
 	XImage* image = nullptr;
 	UINT rc = ERROR_INTERNAL_ERROR;
@@ -1952,6 +1952,8 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 	const BOOL swGdi = freerdp_settings_get_bool(xfc->common.context.settings, FreeRDP_SoftwareGdi);
 	UINT32 nrects = 0;
 	const RECTANGLE_16* rects = region16_rects(&surface->invalidRegion, &nrects);
+	const BOOL hasDamage = remoteUpdate && nrects > 0;
+	BOOL painted = FALSE;
 
 	RECTANGLE_16 fullRect = WINPR_C_ARRAY_INIT;
 	if (surfaceChanged)
@@ -2038,7 +2040,11 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 		LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
 		                   appWindow->gc, dstX, dstY, WINPR_ASSERTING_INT_CAST(uint32_t, w),
 		                   WINPR_ASSERTING_INT_CAST(uint32_t, h), dstX, dstY);
+		painted = TRUE;
 	}
+	if (hasDamage && painted && xfc->railplusImeDismissed &&
+	    xfc->railplusImeDismissed == appWindow->handle)
+		xf_ime_server_event(xfc, appWindow, XF_IME_PAINT);
 
 	rc = CHANNEL_RC_OK;
 fail:
@@ -2050,6 +2056,12 @@ fail:
 	LogDynAndXFlush(xfc->log, xfc->display);
 
 	return rc;
+}
+
+UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL alreadyLocked,
+                                   BOOL keepX11Lock)
+{
+	return xf_apply_surface(xfc, surface, alreadyLocked, keepX11Lock, TRUE);
 }
 
 BOOL xf_AppWindowRepaintFromSurface(xfContext* xfc, UINT64 windowId, UINT32 surfaceId,
@@ -2080,7 +2092,7 @@ BOOL xf_AppWindowRepaintFromSurface(xfContext* xfc, UINT64 windowId, UINT32 surf
 
 	gdiGfxSurface* surface = gfx->GetSurfaceData(gfx, (UINT16)surfaceId);
 	if (surface && surface->windowMapped && (surface->windowId == windowId))
-		rc = xf_AppUpdateWindowFromSurface(xfc, surface, alreadyLocked, keepX11Lock);
+		rc = xf_apply_surface(xfc, surface, alreadyLocked, keepX11Lock, FALSE);
 	LeaveCriticalSection(&gfx->mux);
 	return rc == CHANNEL_RC_OK;
 }
