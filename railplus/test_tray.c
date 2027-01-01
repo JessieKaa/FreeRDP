@@ -18,8 +18,43 @@ static UINT receive(RailClientContext* rail, const RAIL_NOTIFY_EVENT_ORDER* orde
 	return 0;
 }
 
+static int test_shadow(void)
+{
+	/* Keep the simulated windows hidden: only the suppression decision is exercised. */
+	xfContext xfc = { 0 };
+	xfc.railWindows = HashTable_New(TRUE);
+	CHECK(xfc.railWindows);
+	xfAppWindow mainWindow = { .windowId = 1, .windowStyleKnown = TRUE, .title = "企业微信",
+	                           .dwStyle = WS_POPUP, .dwExStyle = WS_EX_LAYERED,
+	                           .x = 471, .y = 167, .width = 986, .height = 690 };
+	xfAppWindow shadow = { .windowId = 2, .windowStyleKnown = TRUE, .override_redirect = TRUE,
+	                       .dwExStyle = WS_EX_NOACTIVATE, .x = 453, .y = 149,
+	                       .width = 1022, .height = 726 };
+	xfAppWindow candidate = shadow;
+	candidate.windowId = 3;
+	candidate.width = 580;
+	candidate.height = 45;
+	CHECK(HashTable_Insert(xfc.railWindows, &mainWindow.windowId, &mainWindow));
+	CHECK(HashTable_Insert(xfc.railWindows, &shadow.windowId, &shadow));
+	CHECK(HashTable_Insert(xfc.railWindows, &candidate.windowId, &candidate));
+	xf_Shadow_Reevaluate(&xfc);
+	CHECK(shadow.shadowSuppressed && !candidate.shadowSuppressed && !mainWindow.shadowSuppressed);
+	mainWindow.x++;
+	xf_Shadow_Reevaluate(&xfc);
+	CHECK(!shadow.shadowSuppressed);
+	mainWindow.x--;
+	xfAppWindow other = mainWindow;
+	other.windowId = 4;
+	CHECK(HashTable_Insert(xfc.railWindows, &other.windowId, &other));
+	xf_Shadow_Reevaluate(&xfc);
+	CHECK(!shadow.shadowSuppressed);
+	HashTable_Free(xfc.railWindows);
+	return 0;
+}
+
 int main(void)
 {
+	CHECK(test_shadow() == 0);
 	rdpWindowUpdate window = { 0 };
 	rdpUpdate update = { .window = &window };
 	RailClientContext rail = { .ClientNotifyEvent = receive };

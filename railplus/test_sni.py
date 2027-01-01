@@ -43,7 +43,7 @@ bus.register_object('/StatusNotifierWatcher', node.interfaces[0], register, None
 assert call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
             'RequestName', '(su)', WATCHER, 4) == (1,)
 client = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE,
-                          env=dict(os.environ, RAILPLUS_TRAY='session', DISPLAY=''))
+                          env=dict(os.environ, RAILPLUS_TRAY='session', RAILPLUS_SHADOW='wecom', DISPLAY=''))
 try:
     wait_for(lambda: items)
     item = items[0]
@@ -81,7 +81,7 @@ try:
     assert client.wait(timeout=4) == 0
     item = second
     assert removed()
-    print('PASS: ARGB, watcher restart, click, cache, distinct owners, hide/delete/disconnect')
+    print('PASS: shadow geometry, ARGB, watcher restart, click, cache, distinct owners, hide/delete/disconnect')
 finally:
     if client.poll() is None:
         client.kill()

@@ -1,4 +1,10 @@
-# RailPlus 3.35.1-rp1（X11 试验版）
+# RailPlus 3.35.1-rp2（X11 试验版）
+
+本工作树为 `railplus/rp2`，使用 `build-rp2` 和 `releases/3.35.1-rp2`，不切换 `current`。构建和测试仍用本工作树的 `railplus/build.sh` 和 `railplus/test.sh`。
+
+结束旧连接后，在桌面终端运行 `~/application/freerdp-railplus/wecom-rp2`（链接到 `rp2/railplus/launcher/wecom-rp2`）。入口显式启用 `RAILPLUS_TRAY=session`（展示整个会话的通知图标）、`RAILPLUS_FOCUS=sync`（试验性焦点同步及诊断）、`RAILPLUS_SHADOW=wecom`（含无父窗的 18px 精确几何匹配）。交互登录，核验证书。确认 `tray: mode=session`、`StatusNotifierWatcher available`、`create item=` 和 `Watcher registered item=`，核对切出/返回时 `Activate` 及菜单、候选窗行为。未在真实 Windows 会话完成验证。
+
+## 以下为 rp1 基线说明（原入口继续使用 rp1）
 
 基线：FreeRDP 3.35.1 `99feb58123c83346e5135378928383dd556ade0b`。本地集成分支 `railplus/src`。子任务分支 `railplus/{sni,tray,icons,profiles,focus,shadow}` 留作审查，运行和维护以集成分支为准。
 

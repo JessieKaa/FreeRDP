@@ -224,14 +224,11 @@ static BOOL xf_Shadow_IsFallbackMainWindow(const xfAppWindow* window)
 	if (!xf_Shadow_IsWeComMainTitle(window->title))
 		return FALSE;
 
-	/* Only a top-level main window: no explicit parent, no candidate/menu/popup types. */
-	if (window->ownerWindowId != 0)
+	/* A custom-framed top-level window may be both WS_POPUP and WS_EX_LAYERED. */
+	if (window->ownerWindowId != 0 || (window->dwStyle & WS_CHILD))
 		return FALSE;
 
-	if ((window->dwStyle & (WS_CHILD | WS_POPUP)) != 0)
-		return FALSE;
-
-	if ((window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED)) != 0)
+	if ((window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME)) != 0)
 		return FALSE;
 
 	return TRUE;

@@ -21,6 +21,7 @@
 #include <freerdp/config.h>
 #include "xf_reconnect.h"
 
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 
@@ -768,10 +769,13 @@ static BOOL xf_railplus_focus_net_active(xfContext* xfc, Window* activeOut)
 	unsigned long nitems = 0;
 	unsigned long bytes = 0;
 	BYTE* prop = nullptr;
-	if (!xf_GetWindowProperty(xfc, DefaultRootWindow(xfc->display), xfc->railplusFocusNetActive,
-	                          1, &nitems, &bytes, &prop))
+	Atom type = None;
+	int format = 0;
+	if (XGetWindowProperty(xfc->display, DefaultRootWindow(xfc->display),
+	                       xfc->railplusFocusNetActive, 0, 1, False, XA_WINDOW, &type,
+	                       &format, &nitems, &bytes, &prop) != Success)
 		return FALSE;
-	if (!prop || (nitems < 1))
+	if (!prop || type != XA_WINDOW || format != 32 || nitems != 1 || bytes != 0)
 	{
 		if (prop)
 			XFree(prop);
