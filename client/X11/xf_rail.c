@@ -39,6 +39,7 @@
 
 #include "xf_window.h"
 #include "xf_rail.h"
+#include "xf_ime.h"
 #include "xf_rail_window_icons.h"
 #include "xf_sni.h"
 #include "xf_utils.h"
@@ -2515,6 +2516,7 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	xfc->railplusFocusAttempts = 0;
 	xfc->railplusFocusGrab = FALSE;
 	xfc->railplusFocusGrabSince = 0;
+	xf_ime_reset(xfc);
 	xf_rail_register_update_callbacks(context->update);
 	rail->custom = (void*)xfc;
 	rail->ServerExecuteResult = xf_rail_server_execute_result;
@@ -2582,6 +2584,7 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 	xfc->railplusFocusAttempts = 0;
 	xfc->railplusFocusGrab = FALSE;
 	xfc->railplusFocusGrabSince = 0;
+	xf_ime_reset(xfc);
 	xf_unlock_x11(xfc);
 
 	return 1;

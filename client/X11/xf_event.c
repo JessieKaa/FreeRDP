@@ -37,6 +37,7 @@
 
 #include "xf_rail.h"
 #include "xf_window.h"
+#include "xf_ime.h"
 #include "xf_cliprdr.h"
 #include "xf_disp.h"
 #include "xf_input.h"
@@ -1048,6 +1049,7 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		xf_railplus_focus_log(xfc, "FocusIn id=%" PRIu32 " mode=%d detail=%d sync=%d grab=%d",
 		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
 		                      event->detail, sync ? 1 : 0, xfc->railplusFocusGrab ? 1 : 0);
+	xf_ime_reevaluate(xfc);
 	if (event->mode == NotifyUngrab)
 	{
 		if (xfc->railplusFocusGrab)
@@ -1155,6 +1157,7 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 			if (xf_railplus_focus_diag(xfc))
 				xf_railplus_focus_log(xfc, "Grab end mode=FocusOut/Ungrab");
 		}
+		xf_ime_reevaluate(xfc);
 		return TRUE;
 	}
 	if (sync && ((event->mode == NotifyGrab) || (event->mode == NotifyWhileGrabbed)))
@@ -1188,6 +1191,7 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 		}
 	}
 
+	xf_ime_reevaluate(xfc);
 	xfc->focused = FALSE;
 
 	if (event->mode == NotifyWhileGrabbed)
@@ -1404,6 +1408,7 @@ static BOOL xf_event_ConfigureNotify(xfContext* xfc, const XConfigureEvent* even
 					xf_rail_adjust_position(xfc, appWindow);
 			}
 			xf_Shadow_Reevaluate(xfc);
+			xf_ime_reevaluate_locked(xfc);
 		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
 	}
@@ -1435,6 +1440,7 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			// xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 			appWindow->is_mapped = TRUE;
 			xf_Shadow_Reevaluate(xfc);
+			xf_ime_reevaluate_locked(xfc);
 			if (appWindow->surfaceStale)
 			{
 				const UINT64 windowId = appWindow->windowId;
@@ -1467,7 +1473,10 @@ static BOOL xf_event_UnmapNotify(xfContext* xfc, const XUnmapEvent* event, BOOL 
 		xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, event->window, FALSE);
 
 		if (appWindow)
+		{
 			appWindow->is_mapped = FALSE;
+			xf_ime_reevaluate_locked(xfc);
+		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
 	}
 
@@ -1479,6 +1488,8 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 	BOOL rc = TRUE;
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(event);
+
+	xf_ime_event_property(xfc, event);
 
 	const Window root = DefaultRootWindow(xfc->display);
 	if ((event->window == root) &&

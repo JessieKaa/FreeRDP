@@ -318,6 +318,13 @@ struct xf_context
 	UINT32 railplusFocusAttempts; /* rechecks done for the current request */
 	BOOL railplusFocusGrab;       /* internal grab/menu observed, never deactivate */
 	UINT64 railplusFocusGrabSince;
+	/* RAILPLUS_IME=wecom: opt-in reversible masking of the unowned WeCom candidate popup. */
+	UINT32 railplusImeMode; /* 0 unknown, 1 off, 2 enabled */
+	Atom railplusImeOpacity;
+	Atom railplusImeNetActive;
+	BOOL railplusImeRootEvents;
+	BOOL railplusImeShapeChecked;
+	BOOL railplusImeShapeAvailable;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 

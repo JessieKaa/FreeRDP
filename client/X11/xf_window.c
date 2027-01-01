@@ -67,6 +67,7 @@
 #define xf_icon_prop FreeRDP_Icon_256px_prop
 
 #include "xf_window.h"
+#include "xf_ime.h"
 
 /* Extended Window Manager Hints: http://standards.freedesktop.org/wm-spec/wm-spec-1.3.html */
 
@@ -1214,6 +1215,7 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 	                   0);
 
 	xf_Shadow_Reevaluate(xfc);
+	xf_ime_reevaluate_locked(xfc);
 }
 
 void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
@@ -1249,6 +1251,7 @@ void xf_SetWindowText(xfContext* xfc, xfAppWindow* appWindow, const char* name)
 {
 	xf_SetWindowTitleText(xfc, appWindow->handle, name);
 	xf_Shadow_Reevaluate(xfc);
+	xf_ime_reevaluate_locked(xfc);
 }
 
 static void xf_FixWindowCoordinates(xfContext* xfc, int* x, int* y, int* width, int* height)
@@ -1363,6 +1366,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->is_transient = FALSE;
 	appWindow->override_redirect = FALSE;
 	appWindow->shadowSuppressed = FALSE;
+	xf_ime_window_reset(appWindow);
 	appWindow->rail_state = 0;
 	appWindow->maxVert = FALSE;
 	appWindow->maxHorz = FALSE;
@@ -1564,6 +1568,7 @@ BOOL xf_MoveWindow(xfContext* xfc, xfAppWindow* appWindow, int x, int y, int wid
 		LogDynAndXMoveWindow(xfc->log, xfc->display, appWindow->handle, x, y);
 
 	xf_Shadow_Reevaluate(xfc);
+	xf_ime_reevaluate_locked(xfc);
 	return xf_UpdateWindowArea(xfc, appWindow, 0, 0, width, height);
 }
 
@@ -1662,6 +1667,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	if (suppress && (state != WINDOW_HIDE))
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
 	xf_Shadow_Reevaluate(xfc);
+	xf_ime_reevaluate_locked(xfc);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return redraw;
 }
@@ -1815,6 +1821,8 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 
 	if (xfc->appWindow == appWindow)
 		xfc->appWindow = nullptr;
+
+	xf_ime_window_destroyed(xfc, appWindow);
 
 	if (appWindow->gc)
 		LogDynAndXFreeGC(xfc->log, xfc->display, appWindow->gc);

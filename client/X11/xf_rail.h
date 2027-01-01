@@ -47,6 +47,20 @@ struct xf_localmove
 typedef struct xf_localmove xfLocalMove;
 typedef struct xf_rail_window_icons xfRailWindowIcons;
 
+typedef struct
+{
+	BOOL masked;
+	BOOL saved;
+	BOOL opacityPresent;
+	Atom opacityType;
+	int opacityFormat;
+	unsigned long opacityNitems;
+	BYTE* opacityData;
+	BOOL inputDefault;
+	XRectangle* inputRects;
+	size_t inputCount;
+} xfImeWindowState;
+
 struct xf_app_window
 {
 	xfContext* xfc;
@@ -109,6 +123,8 @@ struct xf_app_window
 	BOOL override_redirect;
 	/* Set while a WeCom shadow helper window is intentionally kept unmapped. */
 	BOOL shadowSuppressed;
+	/* RAILPLUS_IME=wecom: reversible candidate-window masking state. */
+	xfImeWindowState ime;
 	xfLocalMove local_move;
 	BYTE rail_state;
 	BOOL maxVert;
