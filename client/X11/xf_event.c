@@ -1783,6 +1783,7 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 
 	xfContext* xfc = (xfContext*)instance->context;
 	WINPR_ASSERT(xfc);
+	RP_PERF_COUNT(xfc, XEVENT);
 	if (!xf_reconnect_event(xfc, event))
 		return FALSE;
 
@@ -1941,6 +1942,7 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 			return FALSE;
 	}
 
+	RP_PERF_COUNT(xfc, SYNC);
 	LogDynAndXSync(xfc->log, xfc->display, FALSE);
 	return status;
 }

@@ -655,6 +655,11 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 	xfAppWindow* appWindow = xf_rail_get_window(xfc, orderInfo->windowId, FALSE, FALSE);
 
 	if (fieldFlags & WINDOW_ORDER_STATE_NEW)
+		RP_PERF_COUNT(xfc, RAIL_CREATE);
+	else
+		RP_PERF_COUNT(xfc, RAIL_UPDATE);
+
+	if (fieldFlags & WINDOW_ORDER_STATE_NEW)
 	{
 		if (!appWindow)
 			appWindow = xf_rail_add_window(xfc, orderInfo->windowId, windowState->windowOffsetX,
@@ -998,6 +1003,7 @@ static BOOL xf_rail_window_delete(rdpContext* context, const WINDOW_ORDER_INFO* 
 {
 	xfContext* xfc = (xfContext*)context;
 	WINPR_ASSERT(xfc);
+	RP_PERF_COUNT(xfc, RAIL_DELETE);
 	return xf_rail_del_window(xfc, orderInfo->windowId);
 }
 
@@ -1138,6 +1144,8 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 	WINPR_ASSERT(railWindow);
 	WINPR_ASSERT(icon);
 
+	RP_PERF_COUNT(xfc, ICON_UPDATE);
+
 	if (!icon->data || (icon->length < 2))
 	{
 		WLog_Print(xfc->log, WLOG_WARN, "Skipping empty window icon");
@@ -1152,7 +1160,10 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 		return TRUE;
 	}
 	if (!changed)
+	{
+		RP_PERF_COUNT(xfc, ICON_DEDUP);
 		return TRUE;
+	}
 	xf_tray_update_restore(xfc, railWindow);
 
 	unsigned long* property = nullptr;
@@ -1163,10 +1174,13 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 		return TRUE;
 	}
 
+	RP_PERF_COUNT(xfc, ICON_WRITE);
+	RP_PERF_COUNT(xfc, PROPERTY);
 	LogDynAndXChangeProperty(xfc->log, xfc->display, railWindow->handle, xfc->NET_WM_ICON,
 	                         XA_CARDINAL, 32, PropModeReplace, (const unsigned char*)property,
 	                         WINPR_ASSERTING_INT_CAST(int, nelements));
 	free(property);
+	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return TRUE;
 }

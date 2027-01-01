@@ -141,6 +141,7 @@ static void mask(xfContext* xfc, xfAppWindow* w)
 		memcpy(&w->ime.opacity, value, sizeof(w->ime.opacity));
 	XFree(value);
 	const unsigned long zero = 0;
+	RP_PERF_COUNT(xfc, PROPERTY);
 	XChangeProperty(d, w->handle, xfc->railplusImeOpacity, XA_CARDINAL, 32, PropModeReplace,
 	                (const unsigned char*)&zero, 1);
 	XShapeCombineRectangles(d, w->handle, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
@@ -157,8 +158,11 @@ void xf_ime_restore(xfContext* xfc, xfAppWindow* w)
 	if (w->ime.masked && w->handle && xfc->display)
 	{
 		if (w->ime.opacityPresent)
+		{
+			RP_PERF_COUNT(xfc, PROPERTY);
 			XChangeProperty(xfc->display, w->handle, xfc->railplusImeOpacity, XA_CARDINAL, 32,
 			                PropModeReplace, (const unsigned char*)&w->ime.opacity, 1);
+		}
 		else
 			XDeleteProperty(xfc->display, w->handle, xfc->railplusImeOpacity);
 		XShapeCombineMask(xfc->display, w->handle, ShapeInput, 0, 0, None, ShapeSet);
@@ -210,12 +214,14 @@ static BOOL evaluate(const void* key, void* value, void* arg)
 
 static void evaluate_all(xfContext* xfc)
 {
+	const UINT64 started = RP_PERF_START(xfc);
 	ImeCheck check = { .xfc = xfc };
 	if ((xfc->railplusImeExternal || xfc->railplusImeDismissed) &&
 	    !HashTable_Foreach(xfc->railWindows, find_main, &check))
 		check.main = NULL;
 	if (!HashTable_Foreach(xfc->railWindows, evaluate, &check))
 		WLog_Print(xfc->log, WLOG_WARN, "RAILPLUS_IME evaluation interrupted");
+	RP_PERF_END(xfc, IME, started);
 }
 
 void xf_ime_reevaluate_locked(xfContext* xfc)
@@ -251,6 +257,7 @@ static void selection(xfContext* xfc, Window target, BOOL mouse)
 	if (!xfc->railplusImeEnabled || !xfc->railWindows || !target || xfc->railplusImeExternal)
 		return;
 	xf_AppWindowsLock(xfc, TRUE);
+	const UINT64 started = RP_PERF_START(xfc);
 	ImeCheck check = { .xfc = xfc };
 	if (HashTable_Foreach(xfc->railWindows, find_main, &check) && check.main &&
 	    (mouse || check.main->handle == target))
@@ -276,6 +283,7 @@ static void selection(xfContext* xfc, Window target, BOOL mouse)
 				set_phase(xfc, XF_IME_PHASE_SELECTED, "selection gesture during wait");
 		}
 	}
+	RP_PERF_END(xfc, IME, started);
 	xf_AppWindowsUnlock(xfc, TRUE);
 }
 
@@ -342,5 +350,6 @@ void xf_ime_external(xfContext* xfc, BOOL external)
 		set_phase(xfc, XF_IME_PHASE_SELECTED, "focus left during wait");
 	evaluate_all(xfc);
 	xf_AppWindowsUnlock(xfc, TRUE);
+	RP_PERF_COUNT(xfc, FLUSH);
 	XFlush(xfc->display);
 }
