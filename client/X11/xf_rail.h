@@ -184,4 +184,9 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail);
 
 int xf_rail_uninit(xfContext* xfc, RailClientContext* rail);
 
+void xf_tray_init(xfContext* xfc);
+void xf_tray_free(xfContext* xfc);
+void xf_tray_dispatch(xfContext* xfc);
+HANDLE xf_tray_event(xfContext* xfc);
+
 #endif /* FREERDP_CLIENT_X11_RAIL_H */

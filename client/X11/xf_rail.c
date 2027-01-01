@@ -24,10 +24,15 @@
 #include <X11/Xutil.h>
 #include <X11/Xresource.h>
 
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <winpr/cast.h>
 #include <winpr/assert.h>
 #include <winpr/wlog.h>
 #include <winpr/print.h>
+#include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 
 #include <freerdp/client/rail.h>
@@ -35,6 +40,7 @@
 #include "xf_window.h"
 #include "xf_rail.h"
 #include "xf_rail_window_icons.h"
+#include "xf_sni.h"
 #include "xf_utils.h"
 
 #include <freerdp/log.h>
@@ -1127,66 +1133,640 @@ static BOOL xf_rail_window_cached_icon(rdpContext* context, const WINDOW_ORDER_I
 	return rc;
 }
 
-WINPR_ATTR_NODISCARD
-static BOOL
-xf_rail_notify_icon_common(WINPR_ATTR_UNUSED rdpContext* context,
-                           const WINDOW_ORDER_INFO* orderInfo,
-                           WINPR_ATTR_UNUSED const NOTIFY_ICON_STATE_ORDER* notifyIconState)
+enum xf_tray_mode
 {
-	xfContext* xfc = (xfContext*)context;
-	WINPR_ASSERT(xfc);
+	XF_TRAY_MODE_OFF = 0,
+	XF_TRAY_MODE_DIAGNOSTIC,
+	XF_TRAY_MODE_SESSION
+};
 
-	WLog_Print(xfc->log, WLOG_ERROR, "TODO: implement");
-	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_VERSION)
+struct xf_tray_entry
+{
+	UINT32 notifyIconId;
+	UINT32 ownerWindowId;
+	UINT64 key;
+	BOOL visible;
+	BOOL hasIcon;
+	UINT32 width;
+	UINT32 height;
+	UINT32* argb;
+};
+
+struct xf_tray
+{
+	xfContext* xfc;
+	CRITICAL_SECTION lock;
+	enum xf_tray_mode mode;
+	xfSni* sni;
+	struct xf_tray_entry* entries;
+	size_t count;
+	size_t capacity;
+	UINT64 nextKey;
+	UINT64 created;
+	UINT64 updated;
+	UINT64 deleted;
+	UINT64 decodeFailures;
+	UINT64 dropped;
+	UINT64 clicks;
+	UINT64 clickSendFailures;
+};
+
+#define XF_TRAY_MAX_ICONS 64u
+#define XF_TRAY_MAX_ICON_DIM 256u
+
+WINPR_ATTR_NODISCARD
+static struct xf_tray_entry* xf_tray_find_locked(struct xf_tray* tray, UINT32 ownerWindowId,
+                                                 UINT32 notifyIconId)
+{
+	for (size_t i = 0; i < tray->count; i++)
 	{
+		const struct xf_tray_entry* entry = &tray->entries[i];
+		if ((entry->ownerWindowId == ownerWindowId) && (entry->notifyIconId == notifyIconId))
+			return &tray->entries[i];
+	}
+	return NULL;
+}
+
+WINPR_ATTR_NODISCARD
+static struct xf_tray_entry* xf_tray_find_key_locked(struct xf_tray* tray, UINT64 key)
+{
+	for (size_t i = 0; i < tray->count; i++)
+	{
+		if (tray->entries[i].key == key)
+			return &tray->entries[i];
+	}
+	return NULL;
+}
+
+static struct xf_tray_entry* xf_tray_add_locked(struct xf_tray* tray, UINT32 notifyIconId,
+                                                UINT32 ownerWindowId)
+{
+	if (tray->count >= XF_TRAY_MAX_ICONS)
+	{
+		tray->dropped++;
+		return NULL;
 	}
 
-	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_TIP)
+	if (tray->count == tray->capacity)
 	{
+		size_t capacity = tray->capacity ? tray->capacity * 2 : 8;
+		if (capacity > XF_TRAY_MAX_ICONS)
+			capacity = XF_TRAY_MAX_ICONS;
+		struct xf_tray_entry* entries = realloc(tray->entries, capacity * sizeof(*entries));
+		if (!entries)
+		{
+			tray->dropped++;
+			return NULL;
+		}
+		tray->entries = entries;
+		tray->capacity = capacity;
 	}
 
-	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_INFO_TIP)
+	struct xf_tray_entry* entry = &tray->entries[tray->count++];
+	memset(entry, 0, sizeof(*entry));
+	entry->notifyIconId = notifyIconId;
+	entry->ownerWindowId = ownerWindowId;
+	entry->key = tray->nextKey++;
+	entry->visible = TRUE;
+	return entry;
+}
+
+static void xf_tray_remove_at_locked(struct xf_tray* tray, size_t index)
+{
+	if (index >= tray->count)
+		return;
+
+	struct xf_tray_entry* entry = &tray->entries[index];
+	if (tray->sni)
+		xf_sni_remove(tray->sni, entry->key);
+	free(entry->argb);
+	if (index + 1 < tray->count)
 	{
+		memmove(&tray->entries[index], &tray->entries[index + 1],
+		        (tray->count - index - 1) * sizeof(*tray->entries));
+	}
+	tray->count--;
+	memset(&tray->entries[tray->count], 0, sizeof(*tray->entries));
+}
+
+static void xf_tray_clear_locked(struct xf_tray* tray)
+{
+	if (!tray)
+		return;
+
+	if (tray->sni)
+	{
+		for (size_t i = 0; i < tray->count; i++)
+			xf_sni_remove(tray->sni, tray->entries[i].key);
+	}
+	for (size_t i = 0; i < tray->count; i++)
+		free(tray->entries[i].argb);
+	tray->count = 0;
+}
+
+static void xf_tray_clear(xfContext* xfc)
+{
+	if (!xfc)
+		return;
+
+	struct xf_tray* tray = xfc->tray;
+	if (!tray)
+		return;
+
+	EnterCriticalSection(&tray->lock);
+	const size_t active = tray->count;
+	const BOOL session = (tray->mode == XF_TRAY_MODE_SESSION);
+	xf_tray_clear_locked(tray);
+	LeaveCriticalSection(&tray->lock);
+	if (active > 0)
+	{
+		WLog_Print(xfc->log, WLOG_INFO, "tray: cleared %u notify icons (mode=%s)",
+		           (unsigned)active, session ? "session" : "diagnostic");
+	}
+}
+
+WINPR_ATTR_NODISCARD
+static UINT32* xf_tray_decode_icon(const ICON_INFO* iconInfo, UINT32* width, UINT32* height)
+{
+	if (!iconInfo || !width || !height)
+		return NULL;
+
+	const UINT32 w = iconInfo->width;
+	const UINT32 h = iconInfo->height;
+	if ((w == 0) || (h == 0) || (w > XF_TRAY_MAX_ICON_DIM) || (h > XF_TRAY_MAX_ICON_DIM))
+		return NULL;
+	if (!iconInfo->bitsColor || (iconInfo->bpp == 0))
+		return NULL;
+	if ((iconInfo->cbBitsColor > UINT16_MAX) || (iconInfo->cbBitsMask > UINT16_MAX) ||
+	    (iconInfo->cbColorTable > UINT16_MAX))
+		return NULL;
+
+	const size_t npixels = (size_t)w * (size_t)h;
+	BYTE* tmp = calloc(npixels, 4);
+	if (!tmp)
+		return NULL;
+
+	const BOOL ok = freerdp_image_copy_from_icon_data(
+	    tmp, PIXEL_FORMAT_ARGB32, 0, 0, 0, (UINT16)w, (UINT16)h, iconInfo->bitsColor,
+	    (UINT16)iconInfo->cbBitsColor, iconInfo->bitsMask, (UINT16)iconInfo->cbBitsMask,
+	    iconInfo->colorTable, (UINT16)iconInfo->cbColorTable, iconInfo->bpp);
+	if (!ok)
+	{
+		free(tmp);
+		return NULL;
 	}
 
+	UINT32* argb = malloc(npixels * sizeof(UINT32));
+	if (!argb)
+	{
+		free(tmp);
+		return NULL;
+	}
+	for (size_t i = 0; i < npixels; i++)
+		argb[i] = FreeRDPReadColor(tmp + (i * 4), PIXEL_FORMAT_ARGB32);
+	free(tmp);
+
+	*width = w;
+	*height = h;
+	return argb;
+}
+
+static void xf_tray_cache_store(xfContext* xfc, const ICON_INFO* iconInfo, UINT32 width,
+                                UINT32 height, const UINT32* argb)
+{
+	if (!xfc || !xfc->railIconCache || !iconInfo || !argb)
+		return;
+	if ((iconInfo->cacheId > 0xFEu) || (iconInfo->cacheEntry > UINT16_MAX))
+		return;
+
+	xfRailIcon* slot = RailIconCache_Lookup(
+	    xfc->railIconCache, (UINT8)iconInfo->cacheId, (UINT16)iconInfo->cacheEntry);
+	if (!slot)
+		return;
+
+	const size_t npixels = (size_t)width * (size_t)height;
+	if (npixels > (size_t)(INT_MAX - 2))
+		return;
+
+	long* data = realloc(slot->data, (2 + npixels) * sizeof(long));
+	if (!data)
+		return;
+	slot->data = data;
+	slot->length = (int)(2 + npixels);
+	data[0] = (long)width;
+	data[1] = (long)height;
+	for (size_t i = 0; i < npixels; i++)
+		data[2 + i] = (long)argb[i];
+}
+
+WINPR_ATTR_NODISCARD
+static UINT32* xf_tray_icon_from_cache(const xfRailIcon* icon, UINT32* width, UINT32* height)
+{
+	if (!icon || !icon->data || (icon->length < 2) || !width || !height)
+		return NULL;
+	if ((icon->data[0] <= 0) || (icon->data[1] <= 0))
+		return NULL;
+	if (((UINT64)icon->data[0] > XF_TRAY_MAX_ICON_DIM) ||
+	    ((UINT64)icon->data[1] > XF_TRAY_MAX_ICON_DIM))
+		return NULL;
+
+	const UINT32 w = (UINT32)icon->data[0];
+	const UINT32 h = (UINT32)icon->data[1];
+	const size_t npixels = (size_t)w * (size_t)h;
+	if ((size_t)icon->length < (2 + npixels))
+		return NULL;
+
+	UINT32* argb = malloc(npixels * sizeof(UINT32));
+	if (!argb)
+		return NULL;
+	for (size_t i = 0; i < npixels; i++)
+		argb[i] = (UINT32)icon->data[2 + i];
+
+	*width = w;
+	*height = h;
+	return argb;
+}
+
+WINPR_ATTR_NODISCARD
+static UINT32* xf_tray_lookup_cached(xfContext* xfc, const CACHED_ICON_INFO* cachedIcon,
+                                     UINT32* width, UINT32* height)
+{
+	if (!xfc || !xfc->railIconCache || !cachedIcon || !width || !height)
+		return NULL;
+	if ((cachedIcon->cacheId > 0xFEu) || (cachedIcon->cacheEntry > UINT16_MAX))
+		return NULL;
+
+	xfRailIcon* slot = RailIconCache_Lookup(
+	    xfc->railIconCache, (UINT8)cachedIcon->cacheId, (UINT16)cachedIcon->cacheEntry);
+	return xf_tray_icon_from_cache(slot, width, height);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderInfo,
+                                 const NOTIFY_ICON_STATE_ORDER* notifyIconState, BOOL create)
+{
+	if (!xfc || !orderInfo || !notifyIconState)
+		return TRUE;
+	struct xf_tray* tray = xfc->tray;
+	if (!tray)
+		return TRUE;
+
+	EnterCriticalSection(&tray->lock);
+
+	BOOL created = FALSE;
+	struct xf_tray_entry* entry =
+	    xf_tray_find_locked(tray, orderInfo->windowId, orderInfo->notifyIconId);
+	if (!entry)
+	{
+		entry = xf_tray_add_locked(tray, orderInfo->notifyIconId, orderInfo->windowId);
+		if (!entry)
+		{
+			const size_t active = tray->count;
+			LeaveCriticalSection(&tray->lock);
+			WLog_Print(xfc->log, WLOG_WARN,
+			           "tray: notify icon limit reached, event ignored (active=%u)",
+			           (unsigned)active);
+			return TRUE;
+		}
+		created = TRUE;
+	}
+
+	BOOL stateChanged = FALSE;
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_STATE)
 	{
+		/* NOTIFYICONDATA.dwState: NIS_HIDDEN (0x1) hides the icon */
+		const BOOL visible = ((notifyIconState->state & 0x00000001u) == 0);
+		if (visible != entry->visible)
+		{
+			entry->visible = visible;
+			stateChanged = TRUE;
+		}
 	}
 
+	UINT32* argb = NULL;
+	UINT32 width = 0;
+	UINT32 height = 0;
+	BOOL haveIcon = FALSE;
+	BOOL decodeFailed = FALSE;
 	if (orderInfo->fieldFlags & WINDOW_ORDER_ICON)
 	{
+		argb = xf_tray_decode_icon(&notifyIconState->icon, &width, &height);
+		if (!argb)
+		{
+			decodeFailed = TRUE;
+			tray->decodeFailures++;
+		}
+		else
+		{
+			haveIcon = TRUE;
+			xf_tray_cache_store(xfc, &notifyIconState->icon, width, height, argb);
+		}
 	}
-
-	if (orderInfo->fieldFlags & WINDOW_ORDER_CACHED_ICON)
+	else if (orderInfo->fieldFlags & WINDOW_ORDER_CACHED_ICON)
 	{
+		argb = xf_tray_lookup_cached(xfc, &notifyIconState->cachedIcon, &width, &height);
+		if (!argb)
+		{
+			decodeFailed = TRUE;
+			tray->decodeFailures++;
+		}
+		else
+			haveIcon = TRUE;
 	}
 
+	BOOL iconChanged = FALSE;
+	if (haveIcon)
+	{
+		free(entry->argb);
+		entry->argb = argb;
+		entry->width = width;
+		entry->height = height;
+		entry->hasIcon = TRUE;
+		iconChanged = TRUE;
+	}
+
+	const BOOL sniUpdated = tray->sni && entry->hasIcon && entry->argb &&
+	                        (created || iconChanged || stateChanged);
+	if (sniUpdated)
+	{
+		xf_sni_update(tray->sni, entry->key, entry->width, entry->height, entry->argb,
+		              entry->visible);
+	}
+
+	if (create || created)
+		tray->created++;
+	else
+		tray->updated++;
+	const BOOL visible = entry->visible;
+	const BOOL hasIcon = entry->hasIcon;
+	const UINT32 entryWidth = entry->width;
+	const UINT32 entryHeight = entry->height;
+	const size_t active = tray->count;
+
+	LeaveCriticalSection(&tray->lock);
+
+	if (decodeFailed)
+	{
+		if (orderInfo->fieldFlags & WINDOW_ORDER_ICON)
+		{
+			WLog_Print(xfc->log, WLOG_WARN,
+			           "tray: notify icon decode failed (bpp=%u, %ux%u), keeping previous icon",
+			           (unsigned)notifyIconState->icon.bpp,
+			           (unsigned)notifyIconState->icon.width,
+			           (unsigned)notifyIconState->icon.height);
+		}
+		else
+		{
+			WLog_Print(xfc->log, WLOG_WARN,
+			           "tray: notify icon cached decode failed, keeping previous icon");
+		}
+	}
+
+	WLog_Print(xfc->log, WLOG_INFO,
+	           "tray: notify icon %s fields=0x%08" PRIx32 " visible=%d icon=%s%s%ux%u active=%u",
+	           (create || created) ? "create" : "update", orderInfo->fieldFlags, visible,
+	           hasIcon ? "yes " : "no ", sniUpdated ? "sni " : "", entryWidth, entryHeight,
+	           (unsigned)active);
 	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL xf_tray_handle_delete(xfContext* xfc, const WINDOW_ORDER_INFO* orderInfo)
+{
+	if (!xfc || !orderInfo)
+		return TRUE;
+	struct xf_tray* tray = xfc->tray;
+	if (!tray)
+		return TRUE;
+
+	EnterCriticalSection(&tray->lock);
+	BOOL removed = FALSE;
+	for (size_t i = 0; i < tray->count; i++)
+	{
+		const struct xf_tray_entry* entry = &tray->entries[i];
+		if ((entry->ownerWindowId == orderInfo->windowId) &&
+		    (entry->notifyIconId == orderInfo->notifyIconId))
+		{
+			xf_tray_remove_at_locked(tray, i);
+			tray->deleted++;
+			removed = TRUE;
+			break;
+		}
+	}
+	const size_t active = tray->count;
+	LeaveCriticalSection(&tray->lock);
+
+	if (removed)
+	{
+		WLog_Print(xfc->log, WLOG_INFO, "tray: notify icon delete active=%u", (unsigned)active);
+	}
+	else
+	{
+		WLog_Print(xfc->log, WLOG_INFO,
+		           "tray: notify icon delete for unknown entry ignored (active=%u)",
+		           (unsigned)active);
+	}
+	return TRUE;
+}
+
+void xf_tray_init(xfContext* xfc)
+{
+	if (!xfc || xfc->tray)
+		return;
+
+	enum xf_tray_mode mode = XF_TRAY_MODE_OFF;
+	BOOL unknown = FALSE;
+	const char* env = getenv("RAILPLUS_TRAY");
+	if (env && (env[0] != '\0'))
+	{
+		if (strcmp(env, "session") == 0)
+			mode = XF_TRAY_MODE_SESSION;
+		else if (strcmp(env, "diagnostic") == 0)
+			mode = XF_TRAY_MODE_DIAGNOSTIC;
+		else if (strcmp(env, "off") != 0)
+			unknown = TRUE;
+	}
+	if (unknown)
+	{
+		WLog_Print(xfc->log, WLOG_WARN, "tray: invalid RAILPLUS_TRAY value, tray disabled");
+	}
+	if (mode == XF_TRAY_MODE_OFF)
+		return;
+
+	struct xf_tray* tray = calloc(1, sizeof(*tray));
+	if (!tray)
+	{
+		WLog_Print(xfc->log, WLOG_WARN, "tray: allocation failed, tray disabled");
+		return;
+	}
+
+	tray->xfc = xfc;
+	tray->mode = mode;
+	tray->nextKey = 1;
+	InitializeCriticalSection(&tray->lock);
+
+	if (mode == XF_TRAY_MODE_SESSION)
+	{
+		tray->sni = xf_sni_new();
+		if (!tray->sni)
+		{
+			WLog_Print(xfc->log, WLOG_WARN,
+			           "tray: sni proxy creation failed, running degraded without tray forwarding");
+		}
+	}
+
+	xfc->tray = tray;
+	WLog_Print(xfc->log, WLOG_INFO, "tray: mode=%s sni=%s",
+	           mode == XF_TRAY_MODE_SESSION ? "session" : "diagnostic",
+	           tray->sni ? "ready" : "unavailable");
+}
+
+void xf_tray_free(xfContext* xfc)
+{
+	if (!xfc)
+		return;
+	struct xf_tray* tray = xfc->tray;
+	if (!tray)
+		return;
+	xfc->tray = NULL;
+
+	EnterCriticalSection(&tray->lock);
+	xf_tray_clear_locked(tray);
+	if (tray->sni)
+	{
+		xf_sni_free(tray->sni);
+		tray->sni = NULL;
+	}
+	free(tray->entries);
+	tray->entries = NULL;
+	LeaveCriticalSection(&tray->lock);
+	DeleteCriticalSection(&tray->lock);
+	free(tray);
+}
+
+HANDLE xf_tray_event(xfContext* xfc)
+{
+	if (!xfc)
+		return NULL;
+	struct xf_tray* tray = xfc->tray;
+	if (!tray || (tray->mode != XF_TRAY_MODE_SESSION))
+		return NULL;
+
+	HANDLE event = NULL;
+	EnterCriticalSection(&tray->lock);
+	if (tray->sni)
+		event = xf_sni_event(tray->sni);
+	LeaveCriticalSection(&tray->lock);
+	return event;
+}
+
+void xf_tray_dispatch(xfContext* xfc)
+{
+	if (!xfc)
+		return;
+	struct xf_tray* tray = xfc->tray;
+	if (!tray || (tray->mode != XF_TRAY_MODE_SESSION) || !tray->sni)
+		return;
+
+	for (UINT32 guard = 0; guard < 256; guard++)
+	{
+		UINT64 key = 0;
+		BOOL popped = FALSE;
+		BOOL found = FALSE;
+		UINT32 ownerWindowId = 0;
+		UINT32 notifyIconId = 0;
+
+		EnterCriticalSection(&tray->lock);
+		if (tray->sni)
+			popped = xf_sni_pop(tray->sni, &key);
+		if (popped)
+		{
+			tray->clicks++;
+			struct xf_tray_entry* entry = xf_tray_find_key_locked(tray, key);
+			if (entry)
+			{
+				found = TRUE;
+				ownerWindowId = entry->ownerWindowId;
+				notifyIconId = entry->notifyIconId;
+			}
+		}
+		LeaveCriticalSection(&tray->lock);
+
+		if (!popped)
+			break;
+		if (!found)
+		{
+			WLog_Print(xfc->log, WLOG_WARN, "tray: click for unknown icon ignored");
+			continue;
+		}
+
+		RailClientContext* rail = xfc->rail;
+		if (!rail || !rail->ClientNotifyEvent)
+		{
+			WLog_Print(xfc->log, WLOG_WARN, "tray: rail notify event unavailable, click dropped");
+			continue;
+		}
+
+		const UINT32 messages[] = { WM_LBUTTONDOWN, WM_LBUTTONUP };
+		BOOL allOk = TRUE;
+		for (size_t i = 0; i < ARRAYSIZE(messages); i++)
+		{
+			const RAIL_NOTIFY_EVENT_ORDER notifyEvent = { ownerWindowId, notifyIconId,
+			                                              messages[i] };
+			const UINT error = rail->ClientNotifyEvent(rail, &notifyEvent);
+			if (error != CHANNEL_RC_OK)
+			{
+				allOk = FALSE;
+				EnterCriticalSection(&tray->lock);
+				tray->clickSendFailures++;
+				LeaveCriticalSection(&tray->lock);
+				WLog_Print(xfc->log, WLOG_WARN,
+				           "tray: notify event 0x%08" PRIx32
+				           " send failed: error=%" PRIu32,
+				           messages[i], error);
+			}
+		}
+		if (allOk)
+			WLog_Print(xfc->log, WLOG_INFO, "tray: click forwarded");
+	}
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL
+xf_rail_notify_icon_common(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
+                           const NOTIFY_ICON_STATE_ORDER* notifyIconState, BOOL create)
+{
+	if (!context)
+		return TRUE;
+	xfContext* xfc = (xfContext*)context;
+	if (!xfc->tray)
+		return TRUE;
+	return xf_tray_handle_state(xfc, orderInfo, notifyIconState, create);
 }
 
 WINPR_ATTR_NODISCARD
 static BOOL xf_rail_notify_icon_create(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
                                        const NOTIFY_ICON_STATE_ORDER* notifyIconState)
 {
-	return xf_rail_notify_icon_common(context, orderInfo, notifyIconState);
+	return xf_rail_notify_icon_common(context, orderInfo, notifyIconState, TRUE);
 }
 
 WINPR_ATTR_NODISCARD
 static BOOL xf_rail_notify_icon_update(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
                                        const NOTIFY_ICON_STATE_ORDER* notifyIconState)
 {
-	return xf_rail_notify_icon_common(context, orderInfo, notifyIconState);
+	return xf_rail_notify_icon_common(context, orderInfo, notifyIconState, FALSE);
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL xf_rail_notify_icon_delete(WINPR_ATTR_UNUSED rdpContext* context,
-                                       WINPR_ATTR_UNUSED const WINDOW_ORDER_INFO* orderInfo)
+static BOOL xf_rail_notify_icon_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo)
 {
+	if (!context)
+		return TRUE;
 	xfContext* xfc = (xfContext*)context;
-	WINPR_ASSERT(xfc);
-
-	WLog_Print(xfc->log, WLOG_ERROR, "TODO: implement");
-	return TRUE;
+	if (!xfc->tray)
+		return TRUE;
+	return xf_tray_handle_delete(xfc, orderInfo);
 }
 
 WINPR_ATTR_NODISCARD
@@ -1214,6 +1794,7 @@ xf_rail_monitored_desktop(WINPR_ATTR_UNUSED rdpContext* context,
 	    (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_HOOKED))
 	{
 		// discard all windows/notify icons
+		xf_tray_clear(xfc);
 		WLog_Print(xfc->log, WLOG_WARN,
 		           "TODO: implement WINDOW_ORDER_FIELD_DESKTOP_ARC_BEGAN && "
 		           "WINDOW_ORDER_FIELD_DESKTOP_HOOKED");
