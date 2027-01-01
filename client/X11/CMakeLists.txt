@@ -48,6 +48,8 @@ set(SRCS
     xf_gfx.h
     xf_rail.c
     xf_rail.h
+    xf_sni.c
+    xf_sni.h
     xf_input.c
     xf_input.h
     xf_debug.h
@@ -96,7 +98,9 @@ else()
 endif()
 target_include_directories(${PROJECT_NAME} INTERFACE $<INSTALL_INTERFACE:include>)
 
-set(PRIV_LIBS ${X11_LIBRARIES})
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(RAILPLUS_GIO REQUIRED IMPORTED_TARGET gio-2.0)
+set(PRIV_LIBS ${X11_LIBRARIES} PkgConfig::RAILPLUS_GIO)
 
 find_package(X11 REQUIRED)
 if(X11_XShm_FOUND)
@@ -192,6 +196,12 @@ if(NOT APPLE AND NOT OPENBSD)
 endif()
 target_link_libraries(${PROJECT_NAME} PUBLIC ${PUB_LIBS})
 target_link_libraries(${PROJECT_NAME} PRIVATE ${PRIV_LIBS})
+
+if(NOT CLIENT_INTERFACE_SHARED)
+  add_executable(railplus-test-tray EXCLUDE_FROM_ALL ../../railplus/test_tray.c)
+  target_include_directories(railplus-test-tray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(railplus-test-tray PRIVATE ${PROJECT_NAME})
+endif()
 
 option(WITH_X11_MULTITOUCH_EMULATION "[experimental] Emulate multitouch events with keypboard" OFF)
 if(WITH_X11_MULTITOUCH_EMULATION)

@@ -142,6 +142,8 @@ typedef struct touch_contact
 
 #endif
 
+typedef struct xf_tray xfTray;
+
 struct xf_context
 {
 	rdpClientContext common;
@@ -303,6 +305,7 @@ struct xf_context
 	wHashTable* railWindows;
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
+	xfTray* tray;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 

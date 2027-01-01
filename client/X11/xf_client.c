@@ -1379,6 +1379,7 @@ static void xf_post_disconnect(freerdp* instance)
 
 	context = instance->context;
 	xfc = (xfContext*)context;
+	xf_tray_free(xfc);
 	PubSub_UnsubscribeChannelConnected(instance->context->pubSub,
 	                                   xf_OnChannelConnectedEventHandler);
 	PubSub_UnsubscribeChannelDisconnected(instance->context->pubSub,
@@ -1500,6 +1501,9 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
 		DWORD nCount = 0;
 		handles[nCount++] = inputEvent;
+		const HANDLE trayEvent = xf_tray_event(xfc);
+		if (trayEvent)
+			handles[nCount++] = trayEvent;
 
 		/*
 		 * win8 and server 2k12 seem to have some timing issue/race condition
@@ -1563,6 +1567,10 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 				break;
 			}
 		}
+
+		/* Dispatch only after processing incoming updates (including icon deletes). */
+		if (trayEvent)
+			xf_tray_dispatch(xfc);
 
 		if (!handle_window_events(instance))
 			break;
