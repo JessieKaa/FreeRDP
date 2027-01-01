@@ -124,6 +124,8 @@ void xf_SetWindowVisibilityRects(xfContext* xfc, xfAppWindow* appWindow, INT32 r
 void xf_ClearWindowVisibilityRects(xfContext* xfc, xfAppWindow* appWindow);
 void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UINT32 ex_style);
 void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow);
+/* Caller must hold the X11 and railWindows locks. */
+void xf_Shadow_Reevaluate(xfContext* xfc);
 
 /* return: redraw required  */
 WINPR_ATTR_NODISCARD

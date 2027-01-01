@@ -149,17 +149,133 @@ static BOOL xf_Shadow_IsDropdownMenuWindow(const xfAppWindow* window)
 	return (window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != 0;
 }
 
+static BOOL xf_Shadow_IsFallbackHelperWindow(const xfAppWindow* window)
+{
+	if (!window->windowStyleKnown)
+		return FALSE;
+
+	if (!window->override_redirect)
+		return FALSE;
+
+	if ((window->dwStyle & WS_CHILD) != 0)
+		return FALSE;
+
+	return (window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != 0;
+}
+
+typedef struct
+{
+	INT64 x;
+	INT64 y;
+	INT64 width;
+	INT64 height;
+} xfShadowGeometry;
+
+static BOOL xf_Shadow_GetGeometry(const xfAppWindow* window, xfShadowGeometry* geometry)
+{
+	if (!window || !geometry)
+		return FALSE;
+
+	/* Prefer the current X11 geometry; fall back to the last server geometry. */
+	if ((window->width > 0) && (window->height > 0))
+	{
+		geometry->x = (INT64)window->x;
+		geometry->y = (INT64)window->y;
+		geometry->width = (INT64)window->width;
+		geometry->height = (INT64)window->height;
+		return TRUE;
+	}
+
+	if ((window->windowWidth > 0) && (window->windowHeight > 0))
+	{
+		geometry->x = (INT64)window->windowOffsetX;
+		geometry->y = (INT64)window->windowOffsetY;
+		geometry->width = (INT64)window->windowWidth;
+		geometry->height = (INT64)window->windowHeight;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
 static BOOL xf_Shadow_GeometryMatches(const xfAppWindow* window, const xfAppWindow* parent)
 {
-	if ((window->windowWidth == 0) || (window->windowHeight == 0) ||
-	    (parent->windowWidth == 0) || (parent->windowHeight == 0))
+	xfShadowGeometry child = WINPR_C_ARRAY_INIT;
+	xfShadowGeometry parentGeometry = WINPR_C_ARRAY_INIT;
+	if (!xf_Shadow_GetGeometry(window, &child) ||
+	    !xf_Shadow_GetGeometry(parent, &parentGeometry))
 		return FALSE;
 
 	const INT64 margin = XF_SHADOW_WECOM_MARGIN;
-	return ((INT64)window->windowOffsetX + margin == (INT64)parent->windowOffsetX) &&
-	       ((INT64)window->windowOffsetY + margin == (INT64)parent->windowOffsetY) &&
-	       ((INT64)window->windowWidth == (INT64)parent->windowWidth + (2 * margin)) &&
-	       ((INT64)window->windowHeight == (INT64)parent->windowHeight + (2 * margin));
+	return (child.x + margin == parentGeometry.x) &&
+	       (child.y + margin == parentGeometry.y) &&
+	       (child.width == parentGeometry.width + (2 * margin)) &&
+	       (child.height == parentGeometry.height + (2 * margin));
+}
+
+static BOOL xf_Shadow_IsFallbackMainWindow(const xfAppWindow* window)
+{
+	if (!window || !window->windowStyleKnown)
+		return FALSE;
+
+	if (window->override_redirect || window->is_transient)
+		return FALSE;
+
+	if (!xf_Shadow_IsWeComMainTitle(window->title))
+		return FALSE;
+
+	/* Only a top-level main window: no explicit parent, no candidate/menu/popup types. */
+	if (window->ownerWindowId != 0)
+		return FALSE;
+
+	if ((window->dwStyle & (WS_CHILD | WS_POPUP)) != 0)
+		return FALSE;
+
+	if ((window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED)) != 0)
+		return FALSE;
+
+	return TRUE;
+}
+
+typedef struct
+{
+	const xfAppWindow* self;
+	const xfAppWindow* match;
+	UINT32 count;
+} xfShadowMainSearchArg;
+
+static BOOL xf_Shadow_FindMainWindow(const void* pvkey, void* value, void* pvarg)
+{
+	WINPR_UNUSED(pvkey);
+	const xfAppWindow* window = (const xfAppWindow*)value;
+	xfShadowMainSearchArg* arg = (xfShadowMainSearchArg*)pvarg;
+	if (!window || !arg)
+		return TRUE;
+
+	if ((window == arg->self) || !xf_Shadow_IsFallbackMainWindow(window))
+		return TRUE;
+
+	if (arg->count == 0)
+		arg->match = window;
+	arg->count++;
+	return arg->count < 2;
+}
+
+static BOOL xf_Shadow_ShouldSuppressFallback(xfContext* xfc, const xfAppWindow* window)
+{
+	if (!xfc || !xfc->railWindows || !window)
+		return FALSE;
+
+	if (!xf_Shadow_IsFallbackHelperWindow(window) || !xf_Shadow_IsTitleless(window))
+		return FALSE;
+
+	/* Callers already hold the X11 and railWindows locks. */
+	xfShadowMainSearchArg arg = { .self = window, .match = nullptr, .count = 0 };
+	(void)HashTable_Foreach(xfc->railWindows, xf_Shadow_FindMainWindow, &arg);
+	if ((arg.count != 1) || !arg.match)
+		return FALSE;
+
+	return xf_Shadow_GeometryMatches(window, arg.match);
 }
 
 static BOOL xf_Shadow_ShouldSuppress(xfContext* xfc, const xfAppWindow* window)
@@ -170,27 +286,27 @@ static BOOL xf_Shadow_ShouldSuppress(xfContext* xfc, const xfAppWindow* window)
 	if (!xf_Shadow_Enabled())
 		return FALSE;
 
-	if (window->ownerWindowId == 0)
+	if ((window->ownerWindowId != 0) &&
+	    ((UINT64)window->ownerWindowId == window->windowId))
 		return FALSE;
 
-	if ((UINT64)window->ownerWindowId == window->windowId)
-		return FALSE;
+	if (window->ownerWindowId != 0)
+	{
+		/* Callers already hold the X11 and railWindows locks. */
+		xfAppWindow* parent = xf_rail_get_window(xfc, window->ownerWindowId, TRUE, TRUE);
+		if (parent)
+		{
+			const BOOL suppress = xf_Shadow_IsDropdownMenuWindow(window) &&
+			                      xf_Shadow_IsTitleless(window) && (parent != window) &&
+			                      xf_Shadow_IsWeComMainTitle(parent->title) &&
+			                      xf_Shadow_GeometryMatches(window, parent);
+			xf_rail_return_window(parent, TRUE, TRUE);
+			return suppress;
+		}
+	}
 
-	if (!xf_Shadow_IsDropdownMenuWindow(window))
-		return FALSE;
-
-	if (!xf_Shadow_IsTitleless(window))
-		return FALSE;
-
-	/* Callers already hold the X11 and railWindows locks. */
-	xfAppWindow* parent = xf_rail_get_window(xfc, window->ownerWindowId, TRUE, TRUE);
-	if (!parent)
-		return FALSE;
-
-	const BOOL suppress = (parent != window) && xf_Shadow_IsWeComMainTitle(parent->title) &&
-	                      xf_Shadow_GeometryMatches(window, parent);
-	xf_rail_return_window(parent, TRUE, TRUE);
-	return suppress;
+	/* Missing or unresolved owner, or no transient hint: match a unique WeCom main window. */
+	return xf_Shadow_ShouldSuppressFallback(xfc, window);
 }
 
 static void xf_Shadow_Sync(xfContext* xfc, xfAppWindow* window)
@@ -212,32 +328,23 @@ static void xf_Shadow_Sync(xfContext* xfc, xfAppWindow* window)
 		LogDynAndXMapWindow(xfc->log, xfc->display, window->handle);
 }
 
-typedef struct
-{
-	xfContext* xfc;
-	UINT64 ownerWindowId;
-} xfShadowChildrenSyncArg;
-
-static BOOL xf_Shadow_SyncChildWindow(const void* pvkey, void* value, void* pvarg)
+static BOOL xf_Shadow_SyncWindow(const void* pvkey, void* value, void* pvarg)
 {
 	WINPR_UNUSED(pvkey);
 	xfAppWindow* window = (xfAppWindow*)value;
-	const xfShadowChildrenSyncArg* arg = (const xfShadowChildrenSyncArg*)pvarg;
-	if (!window || !arg)
-		return TRUE;
-
-	if ((UINT64)window->ownerWindowId == arg->ownerWindowId)
-		xf_Shadow_Sync(arg->xfc, window);
+	xfContext* xfc = (xfContext*)pvarg;
+	if (window && xfc)
+		xf_Shadow_Sync(xfc, window);
 	return TRUE;
 }
 
-static void xf_Shadow_SyncChildren(xfContext* xfc, const xfAppWindow* parent)
+/* Caller must hold the X11 and railWindows locks. */
+void xf_Shadow_Reevaluate(xfContext* xfc)
 {
-	if (!xfc || !parent || !xfc->railWindows || !xf_Shadow_Enabled())
+	if (!xfc || !xfc->railWindows || !xf_Shadow_Enabled())
 		return;
 
-	xfShadowChildrenSyncArg arg = { .xfc = xfc, .ownerWindowId = parent->windowId };
-	(void)HashTable_Foreach(xfc->railWindows, xf_Shadow_SyncChildWindow, &arg);
+	(void)HashTable_Foreach(xfc->railWindows, xf_Shadow_SyncWindow, xfc);
 }
 
 static const char* window_style_to_string(UINT32 style)
@@ -1109,7 +1216,7 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 	                   above ? NET_WM_STATE_ADD : NET_WM_STATE_REMOVE, xfc->NET_WM_STATE_ABOVE, 0,
 	                   0);
 
-	xf_Shadow_Sync(xfc, appWindow);
+	xf_Shadow_Reevaluate(xfc);
 }
 
 void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
@@ -1144,8 +1251,7 @@ void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
 void xf_SetWindowText(xfContext* xfc, xfAppWindow* appWindow, const char* name)
 {
 	xf_SetWindowTitleText(xfc, appWindow->handle, name);
-	xf_Shadow_Sync(xfc, appWindow);
-	xf_Shadow_SyncChildren(xfc, appWindow);
+	xf_Shadow_Reevaluate(xfc);
 }
 
 static void xf_FixWindowCoordinates(xfContext* xfc, int* x, int* y, int* width, int* height)
@@ -1460,7 +1566,7 @@ BOOL xf_MoveWindow(xfContext* xfc, xfAppWindow* appWindow, int x, int y, int wid
 	else
 		LogDynAndXMoveWindow(xfc->log, xfc->display, appWindow->handle, x, y);
 
-	xf_Shadow_Sync(xfc, appWindow);
+	xf_Shadow_Reevaluate(xfc);
 	return xf_UpdateWindowArea(xfc, appWindow, 0, 0, width, height);
 }
 
@@ -1558,6 +1664,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	appWindow->shadowSuppressed = suppress;
 	if (suppress && (state != WINDOW_HIDE))
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
+	xf_Shadow_Reevaluate(xfc);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return redraw;
 }

@@ -1144,6 +1144,7 @@ static BOOL xf_event_ConfigureNotify(xfContext* xfc, const XConfigureEvent* even
 				    !appWindow->rail_ignore_configure && xfc->focused)
 					xf_rail_adjust_position(xfc, appWindow);
 			}
+			xf_Shadow_Reevaluate(xfc);
 		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
 	}
@@ -1174,6 +1175,7 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			 */
 			// xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 			appWindow->is_mapped = TRUE;
+			xf_Shadow_Reevaluate(xfc);
 			if (appWindow->surfaceStale)
 			{
 				const UINT64 windowId = appWindow->windowId;
