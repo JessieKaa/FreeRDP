@@ -7,10 +7,12 @@
 正常断开旧连接后，在桌面终端运行下列一条命令。保持单个连接，回退时正常断开再运行 `~/application/freerdp-railplus/wecom-rp6`。
 
 ```sh
-RAILPLUS_PERF=1 ~/application/freerdp-railplus/wecom-rp7
+~/application/freerdp-railplus/wecom-rp7
 ```
 
-省略 `RAILPLUS_PERF=1` 默认关闭性能统计。启用时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
+`wecom-rp7` 专用入口默认开启性能统计，追加数字汇总至 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp7-perf.log`（0600）。`RAILPLUS_PERF=0` 关闭统计和文件输出。客户端自身及通用入口仍默认关闭。专用入口支持 `RAILPLUS_DOMAIN` 和 `RAILPLUS_PASSWORD`，见[环境凭据使用说明](launcher/README.md#wecom-rp7)。
+
+启用时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
 
 | 字段 | 如何理解 |
 | --- | --- |

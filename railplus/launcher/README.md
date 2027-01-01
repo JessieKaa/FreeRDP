@@ -12,7 +12,24 @@ python3 railplus/launcher/railplus_launch.py --config /abs/path/to/profile.json
 python3 railplus/launcher/railplus_launch.py --dry-run wecom   # 只打印生成的 argv
 ```
 
-## 安全约束
+## wecom-rp7
+
+专用入口 `~/application/freerdp-railplus/wecom-rp7` 固定使用 rp7、用户 `kai`，保留连接互斥和证书核验。域和密码通过 `RAILPLUS_DOMAIN`、`RAILPLUS_PASSWORD` 传入。两者都可省略，空域沿用本地账户行为，空密码走原有交互提示。Bash 中可在当前终端会话输入一次：
+
+```bash
+read -r -p 'Windows 域（本地账户留空）: ' RAILPLUS_DOMAIN
+IFS= read -rs -p 'Windows 密码: ' RAILPLUS_PASSWORD; printf '\n'
+export RAILPLUS_DOMAIN RAILPLUS_PASSWORD
+~/application/freerdp-railplus/wecom-rp7
+```
+
+同一 shell 以后只需运行最后一行。`unset RAILPLUS_PASSWORD RAILPLUS_DOMAIN` 可清除。导出变量会被该 shell 启动的其他程序继承，请使用专用终端，不要将明文密码写到 shell 历史、配置或仓库。跨终端复用请由本机密钥环或已有的凭据管理器注入环境变量。
+
+设置凭据时，专用入口通过 `/args-from:fd:` 匿名管道一次性传递参数，保留 stdin 用于证书核验。拒绝 CR、LF 和超出管道原子写入限制的参数。环境变量从目标进程及日志助手中移除。保留原有用户名、证书校验策略，未提供忽略证书的选项。
+
+运行时默认 `RAILPLUS_PERF=1`；通过系统 `/usr/bin/stdbuf` 逐行转发 stdout，stderr 和终端提示保留。只追加带时间戳的 `RAILPLUS_PERF ms=...` 数字记录到 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp7-perf.log`（0600）。不保存原始输出，日志文件持续追加；`RAILPLUS_PERF=0` 关闭性能采集和文件写入。上述功能只对新启动的专用入口生效。
+
+## 通用 JSON 启动器安全约束
 
 - 配置只接受固定 schema（`schema`/`profile`/`description`/`target`/`remote_app`/`display`/
   `audio`/`clipboard`/`certificate`/`username`/`shadow`）；未知键、`password`/`secret`/`token`/

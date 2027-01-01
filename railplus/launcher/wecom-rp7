@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from railplus_launcher import cli
+from railplus_launcher.trial import exec_client
 
 BINARY = Path.home() / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
 
@@ -14,13 +15,19 @@ def start(binary, argv, env):
         print(f'RAILPLUS_{name}={env["RAILPLUS_" + name]}', flush=True)
     print('RAILPLUS_PERF=' + ('1' if env.get('RAILPLUS_PERF') == '1' else '0'), flush=True)
     print(f'RailPlus rp7: {binary}', flush=True)
-    os.execve(binary, argv + ['/u:kai', '/wm-class:wxwork', '+auto-reconnect',
-                              '+dynamic-resolution'], env)
+    args = argv + ['/u:kai', '/wm-class:wxwork', '+auto-reconnect', '+dynamic-resolution']
+    exec_client(binary, args, env, domain, password)
 
 
 if __name__ == '__main__':
     if sys.argv[1:]:
-        sys.exit('Run wecom-rp7 without arguments. Enter credentials in the terminal.')
+        sys.exit('Run wecom-rp7 without arguments.')
+    domain = os.environ.pop('RAILPLUS_DOMAIN', '')
+    password = os.environ.pop('RAILPLUS_PASSWORD', '')
     env = dict(os.environ, RAILPLUS_TRAY='session', RAILPLUS_FOCUS='sync',
                RAILPLUS_SHADOW='wecom', RAILPLUS_IME='wecom', RAILPLUS_RESTORE='wecom')
-    sys.exit(cli.main(['wecom'], binary=str(BINARY), env=env, exec_func=start))
+    env.setdefault('RAILPLUS_PERF', '1')
+    try:
+        sys.exit(cli.main(['wecom'], binary=str(BINARY), env=env, exec_func=start))
+    except ValueError:
+        sys.exit('RailPlus: invalid credentials or argument length; use single-line values.')

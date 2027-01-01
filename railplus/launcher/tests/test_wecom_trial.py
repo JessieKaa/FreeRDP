@@ -71,10 +71,14 @@ payload = {
     'railplus_env': {k: v for k, v in os.environ.items() if k.startswith('RAILPLUS_')},
 }
 sys.stdout.write('\n__STUB__' + json.dumps(payload) + '\n')
+if os.environ.get('RAILPLUS_PERF') == '1':
+    print('diagnostic detail that must stay off disk')
+    print('RAILPLUS_PERF ms=10000 mapped=1 untrusted=free-text')
+    print('[INFO][client] - [xf_perf_poll]: RAILPLUS_PERF ms=10000 mapped=1 hidden=0')
 sys.stdout.flush()
 '''
 
-PERF_LINE = re.compile(r'^RAILPLUS_PERF(?: +[A-Za-z_][A-Za-z0-9_]*=[0-9]+)+$')
+PERF_LINE = re.compile(r'^\d{4}-\d{2}-\d{2}T\S+ RAILPLUS_PERF ms=10000 mapped=1 hidden=0$')
 
 
 class TestTrial(unittest.TestCase):
@@ -177,7 +181,10 @@ class TestTrial(unittest.TestCase):
         )
 
         log = xdg / 'freerdp-railplus/wecom-rp7-perf.log'
-        self.assert_log(log)
+        self.assertEqual(len(self.assert_log(log).splitlines()), 1)
+        self.assertIn('diagnostic detail that must stay off disk', process.stdout)
+        self.stub_payload(self.run_trial(home, {'XDG_STATE_HOME': str(xdg)}))
+        self.assertEqual(len(self.assert_log(log).splitlines()), 2)
 
         for line in (
             'RAILPLUS_TRAY=session',
@@ -287,6 +294,17 @@ class TestTrial(unittest.TestCase):
                 self.assertNotEqual(process.returncode, 0)
                 self.assertNotIn('__STUB__', process.stdout)
                 self.assertNotIn('__STUB__', process.stderr)
+
+    def test_rejects_log_symlink(self):
+        home, _ = self.make_home()
+        log = home / '.local/state/freerdp-railplus/wecom-rp7-perf.log'
+        log.parent.mkdir(parents=True)
+        target = home / 'existing'
+        target.write_text('original')
+        log.symlink_to(target)
+        result = self.run_trial(home)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(target.read_text(), 'original')
 
     def test_rejects_positional_arguments(self):
         home, client = self.make_home()
