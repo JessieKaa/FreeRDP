@@ -541,23 +541,36 @@ out:
 static BOOL xf_process_x_events(freerdp* instance)
 {
 	BOOL status = TRUE;
-	int pending_status = 1;
 	xfContext* xfc = (xfContext*)instance->context;
 
-	while (pending_status)
+	for (;;)
 	{
-		xf_lock_x11(xfc);
-		pending_status = XPending(xfc->display);
+		BOOL processed = FALSE;
 
-		if (pending_status)
+		xf_lock_x11(xfc);
+		if (XPending(xfc->display))
 		{
 			XEvent xevent = WINPR_C_ARRAY_INIT;
 
 			XNextEvent(xfc->display, &xevent);
 			status = xf_event_process(instance, &xevent);
+			processed = TRUE;
+			/* Early exit from xf_event_process must not drop a deferred sync. */
+			if (!status)
+				(void)xf_event_sync_flush(xfc);
+		}
+		else
+		{
+			/* Queue drained: flush a deferred sync while the X11 lock is held. XSync may queue
+			 * new X events, so keep processing instead of leaving them for the wait. */
+			if (xf_event_sync_flush(xfc))
+				processed = (XPending(xfc->display) != 0);
 		}
 		xf_unlock_x11(xfc);
+
 		if (!status)
+			break;
+		if (!processed)
 			break;
 		status = xf_event_update_screen(instance);
 		if (!status)

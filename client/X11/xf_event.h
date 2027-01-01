@@ -32,6 +32,10 @@ void xf_event_action_script_free(xfContext* xfc);
 
 BOOL xf_event_process(freerdp* instance, const XEvent* event);
 
+/* RAILPLUS batch sync: execute a deferred per-event XSync. The caller must hold the X11 lock.
+ * Returns TRUE if a sync was executed. */
+BOOL xf_event_sync_flush(xfContext* xfc);
+
 WINPR_ATTR_NODISCARD
 BOOL xf_event_update_screen(freerdp* instance);
 

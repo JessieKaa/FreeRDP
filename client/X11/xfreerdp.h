@@ -153,6 +153,46 @@ typedef enum
 	XF_IME_PHASE_AWAIT     /* new composition started; waiting for remote evidence */
 } xfImePhase;
 
+/* RAILPLUS batch sync: in RemoteApp mode with perf.batchSync enabled, the per-event XSync is
+ * deferred and executed once per processed event batch (at most every 32 events). */
+#define XF_RAILPLUS_SYNC_BATCH_MAX 32
+
+typedef struct
+{
+	UINT32 deferred; /* events processed since the last executed XSync */
+	BOOL pending;    /* at least one event deferred its XSync */
+} xfSyncBatch;
+
+static inline void xf_sync_batch_reset(xfSyncBatch* batch)
+{
+	batch->deferred = 0;
+	batch->pending = FALSE;
+}
+
+/* Called at the end of one processed event. Returns TRUE when the caller may defer the sync,
+ * FALSE when the event bound requires executing XSync now (the batch is reset for the caller). */
+static inline BOOL xf_sync_batch_defer(xfSyncBatch* batch)
+{
+	if (batch->deferred + 1 >= XF_RAILPLUS_SYNC_BATCH_MAX)
+	{
+		xf_sync_batch_reset(batch);
+		return FALSE;
+	}
+	batch->deferred++;
+	batch->pending = TRUE;
+	return TRUE;
+}
+
+static inline BOOL xf_sync_batch_needs_flush(const xfSyncBatch* batch)
+{
+	return batch->pending;
+}
+
+static inline void xf_sync_batch_flushed(xfSyncBatch* batch)
+{
+	xf_sync_batch_reset(batch);
+}
+
 struct xf_context
 {
 	rdpClientContext common;
@@ -377,7 +417,15 @@ struct xf_context
 	bool exposeRequested;
 	GDI_RGN exposedArea;
 	Window exposedWindow;
+
+	/* RAILPLUS batch sync state, see xf_event_sync_flush */
+	xfSyncBatch railplusSyncBatch;
 };
+
+static inline BOOL xf_railplus_batch_sync_enabled(const xfContext* xfc)
+{
+	return xfc->remote_app && xfc->perf.batchSync;
+}
 
 BOOL xf_create_window(xfContext* xfc);
 void xf_destroy_window(xfContext* xfc);

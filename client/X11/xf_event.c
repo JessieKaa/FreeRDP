@@ -1942,9 +1942,25 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 			return FALSE;
 	}
 
-	RP_PERF_COUNT(xfc, SYNC);
-	LogDynAndXSync(xfc->log, xfc->display, FALSE);
+	/* RAILPLUS batch sync: defer the per-event XSync to the end of the event batch when enabled,
+	 * but never defer more than XF_RAILPLUS_SYNC_BATCH_MAX events. */
+	if (xf_railplus_batch_sync_enabled(xfc) && xf_sync_batch_defer(&xfc->railplusSyncBatch))
+		RP_PERF_COUNT(xfc, SYNC_DEFER);
+	else
+	{
+		xf_sync_batch_reset(&xfc->railplusSyncBatch);
+		RP_PERF_TIMED_SYNC(xfc);
+	}
 	return status;
+}
+
+BOOL xf_event_sync_flush(xfContext* xfc)
+{
+	if (!xfc || !xf_sync_batch_needs_flush(&xfc->railplusSyncBatch))
+		return FALSE;
+	RP_PERF_TIMED_SYNC(xfc);
+	xf_sync_batch_flushed(&xfc->railplusSyncBatch);
+	return TRUE;
 }
 
 BOOL xf_generic_RawButtonEvent_(xfContext* xfc, int button, BOOL app, BOOL down, const char* file,
