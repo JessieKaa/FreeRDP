@@ -107,6 +107,8 @@ struct xf_app_window
 	BOOL is_mapped;
 	BOOL is_transient;
 	BOOL override_redirect;
+	/* Set while a WeCom shadow helper window is intentionally kept unmapped. */
+	BOOL shadowSuppressed;
 	xfLocalMove local_move;
 	BYTE rail_state;
 	BOOL maxVert;

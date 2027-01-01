@@ -24,6 +24,8 @@
 
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/types.h>
 
@@ -107,6 +109,136 @@ typedef struct
 } PropMotifWmHints;
 
 static void xf_XSetTransientForHint(xfContext* xfc, xfAppWindow* window);
+
+/* UTF-8 bytes of the WeCom main window title "Qiye Weixin". */
+#define XF_SHADOW_WECOM_TITLE "\xE4\xBC\x81\xE4\xB8\x9A\xE5\xBE\xAE\xE4\xBF\xA1"
+#define XF_SHADOW_WECOM_MARGIN 18
+
+static BOOL xf_Shadow_Enabled(void)
+{
+	const char* mode = getenv("RAILPLUS_SHADOW");
+	return (mode != nullptr) && (strcmp(mode, "wecom") == 0);
+}
+
+static BOOL xf_Shadow_IsWeComMainTitle(const char* title)
+{
+	return (title != nullptr) && (strcmp(title, XF_SHADOW_WECOM_TITLE) == 0);
+}
+
+static BOOL xf_Shadow_IsTitleless(const xfAppWindow* window)
+{
+	if ((window->title == nullptr) || (window->title[0] == '\0'))
+		return TRUE;
+
+	/* FreeRDP uses this placeholder when the server did not send a title. */
+	return strcmp(window->title, "RdpRailWindow") == 0;
+}
+
+static BOOL xf_Shadow_IsDropdownMenuWindow(const xfAppWindow* window)
+{
+	if (!window->windowStyleKnown)
+		return FALSE;
+
+	if (!window->is_transient || !window->override_redirect)
+		return FALSE;
+
+	/* xf_SetWindowStyle() only requests an X transient hint for non-child windows. */
+	if ((window->dwStyle & WS_CHILD) != 0)
+		return FALSE;
+
+	return (window->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != 0;
+}
+
+static BOOL xf_Shadow_GeometryMatches(const xfAppWindow* window, const xfAppWindow* parent)
+{
+	if ((window->windowWidth == 0) || (window->windowHeight == 0) ||
+	    (parent->windowWidth == 0) || (parent->windowHeight == 0))
+		return FALSE;
+
+	const INT64 margin = XF_SHADOW_WECOM_MARGIN;
+	return ((INT64)window->windowOffsetX + margin == (INT64)parent->windowOffsetX) &&
+	       ((INT64)window->windowOffsetY + margin == (INT64)parent->windowOffsetY) &&
+	       ((INT64)window->windowWidth == (INT64)parent->windowWidth + (2 * margin)) &&
+	       ((INT64)window->windowHeight == (INT64)parent->windowHeight + (2 * margin));
+}
+
+static BOOL xf_Shadow_ShouldSuppress(xfContext* xfc, const xfAppWindow* window)
+{
+	if (!xfc || !window)
+		return FALSE;
+
+	if (!xf_Shadow_Enabled())
+		return FALSE;
+
+	if (window->ownerWindowId == 0)
+		return FALSE;
+
+	if ((UINT64)window->ownerWindowId == window->windowId)
+		return FALSE;
+
+	if (!xf_Shadow_IsDropdownMenuWindow(window))
+		return FALSE;
+
+	if (!xf_Shadow_IsTitleless(window))
+		return FALSE;
+
+	/* Callers already hold the X11 and railWindows locks. */
+	xfAppWindow* parent = xf_rail_get_window(xfc, window->ownerWindowId, TRUE, TRUE);
+	if (!parent)
+		return FALSE;
+
+	const BOOL suppress = (parent != window) && xf_Shadow_IsWeComMainTitle(parent->title) &&
+	                      xf_Shadow_GeometryMatches(window, parent);
+	xf_rail_return_window(parent, TRUE, TRUE);
+	return suppress;
+}
+
+static void xf_Shadow_Sync(xfContext* xfc, xfAppWindow* window)
+{
+	const BOOL suppress = xf_Shadow_ShouldSuppress(xfc, window);
+	if (suppress == window->shadowSuppressed)
+		return;
+
+	window->shadowSuppressed = suppress;
+
+	const BOOL shown = (window->rail_state == WINDOW_SHOW) ||
+	                   (window->rail_state == WINDOW_SHOW_MAXIMIZED);
+	if (!shown)
+		return;
+
+	if (suppress)
+		LogDynAndXUnmapWindow(xfc->log, xfc->display, window->handle);
+	else
+		LogDynAndXMapWindow(xfc->log, xfc->display, window->handle);
+}
+
+typedef struct
+{
+	xfContext* xfc;
+	UINT64 ownerWindowId;
+} xfShadowChildrenSyncArg;
+
+static BOOL xf_Shadow_SyncChildWindow(const void* pvkey, void* value, void* pvarg)
+{
+	WINPR_UNUSED(pvkey);
+	xfAppWindow* window = (xfAppWindow*)value;
+	const xfShadowChildrenSyncArg* arg = (const xfShadowChildrenSyncArg*)pvarg;
+	if (!window || !arg)
+		return TRUE;
+
+	if ((UINT64)window->ownerWindowId == arg->ownerWindowId)
+		xf_Shadow_Sync(arg->xfc, window);
+	return TRUE;
+}
+
+static void xf_Shadow_SyncChildren(xfContext* xfc, const xfAppWindow* parent)
+{
+	if (!xfc || !parent || !xfc->railWindows || !xf_Shadow_Enabled())
+		return;
+
+	xfShadowChildrenSyncArg arg = { .xfc = xfc, .ownerWindowId = parent->windowId };
+	(void)HashTable_Foreach(xfc->railWindows, xf_Shadow_SyncChildWindow, &arg);
+}
 
 static const char* window_style_to_string(UINT32 style)
 {
@@ -976,6 +1108,8 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 	xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4,
 	                   above ? NET_WM_STATE_ADD : NET_WM_STATE_REMOVE, xfc->NET_WM_STATE_ABOVE, 0,
 	                   0);
+
+	xf_Shadow_Sync(xfc, appWindow);
 }
 
 void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
@@ -1010,6 +1144,8 @@ void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
 void xf_SetWindowText(xfContext* xfc, xfAppWindow* appWindow, const char* name)
 {
 	xf_SetWindowTitleText(xfc, appWindow->handle, name);
+	xf_Shadow_Sync(xfc, appWindow);
+	xf_Shadow_SyncChildren(xfc, appWindow);
 }
 
 static void xf_FixWindowCoordinates(xfContext* xfc, int* x, int* y, int* width, int* height)
@@ -1090,7 +1226,8 @@ BOOL xf_AppWindowInit(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden)
 
 	if (xf_ShowWindow(xfc, appWindow, WINDOW_SHOW))
 		redraw = TRUE;
-	LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
+	if (!appWindow->shadowSuppressed)
+		LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
 	/* Move doesn't seem to work until window is mapped. */
 	if (xf_MoveWindow(xfc, appWindow, appWindow->x, appWindow->y, appWindow->width,
 	                  appWindow->height))
@@ -1122,6 +1259,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->is_mapped = FALSE;
 	appWindow->is_transient = FALSE;
 	appWindow->override_redirect = FALSE;
+	appWindow->shadowSuppressed = FALSE;
 	appWindow->rail_state = 0;
 	appWindow->maxVert = FALSE;
 	appWindow->maxHorz = FALSE;
@@ -1322,6 +1460,7 @@ BOOL xf_MoveWindow(xfContext* xfc, xfAppWindow* appWindow, int x, int y, int wid
 	else
 		LogDynAndXMoveWindow(xfc->log, xfc->display, appWindow->handle, x, y);
 
+	xf_Shadow_Sync(xfc, appWindow);
 	return xf_UpdateWindowArea(xfc, appWindow, 0, 0, width, height);
 }
 
@@ -1330,6 +1469,9 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	BOOL redraw = FALSE;
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(appWindow);
+
+	const BOOL suppress = xf_Shadow_ShouldSuppress(xfc, appWindow);
+	const BOOL wasSuppressed = appWindow->shadowSuppressed;
 
 	switch (state)
 	{
@@ -1342,13 +1484,20 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 		case WINDOW_SHOW_MINIMIZED:
 			appWindow->minimized = TRUE;
-			XIconifyWindow(xfc->display, appWindow->handle, xfc->screen_number);
+			if (!suppress)
+			{
+				if (wasSuppressed)
+					LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
+				XIconifyWindow(xfc->display, appWindow->handle, xfc->screen_number);
+			}
 			break;
 
 		case WINDOW_SHOW_MAXIMIZED:
 			/* Set the window as maximized */
 			appWindow->maxHorz = TRUE;
 			appWindow->maxVert = TRUE;
+			if (!suppress && wasSuppressed)
+				LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
 			xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4, NET_WM_STATE_ADD,
 			                   xfc->NET_WM_STATE_MAXIMIZED_VERT, xfc->NET_WM_STATE_MAXIMIZED_HORZ,
 			                   0);
@@ -1389,7 +1538,8 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 			if (appWindow->is_transient)
 				xf_SetWindowUnlisted(xfc, appWindow->handle);
 
-			LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
+			if (!suppress)
+				LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
 			/* Move doesn't work until the window is mapped, see xf_AppWindowInit(). */
 			if ((appWindow->rail_state == WINDOW_HIDE) && (appWindow->width > 0) &&
 			    (appWindow->height > 0))
@@ -1405,6 +1555,9 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 	/* Save the current rail state of this window */
 	appWindow->rail_state = state;
+	appWindow->shadowSuppressed = suppress;
+	if (suppress && (state != WINDOW_HIDE))
+		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return redraw;
 }
