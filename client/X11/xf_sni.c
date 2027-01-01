@@ -338,9 +338,10 @@ static GVariant* item_prop_variant(xfSniItem* item, const gchar* name)
 	if (g_strcmp0(name, "Category") == 0)
 		return g_variant_new_string("ApplicationStatus");
 	if (g_strcmp0(name, "Id") == 0)
-		return g_variant_new("xf-sni-%" G_GUINT64_FORMAT, (guint64)item->key);
+		return g_variant_new_take_string(g_strdup_printf("railplus-%" G_GUINT64_FORMAT,
+		                                                 (guint64)item->key));
 	if (g_strcmp0(name, "Title") == 0)
-		return g_variant_new("xf-sni-%" G_GUINT64_FORMAT, (guint64)item->key);
+		return g_variant_new_string("RemoteApp");
 	if (g_strcmp0(name, "Status") == 0)
 		return g_variant_new_string(item->visible ? "Active" : "Passive");
 	if (g_strcmp0(name, "WindowId") == 0)
