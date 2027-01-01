@@ -144,6 +144,14 @@ typedef struct touch_contact
 
 typedef struct xf_tray xfTray;
 
+/* RAILPLUS_IME=wecom explicit masking phase; external focus is orthogonal. */
+typedef enum
+{
+	XF_IME_PHASE_PLAIN,    /* candidate not locally masked */
+	XF_IME_PHASE_SELECTED, /* candidate masked after a selection gesture */
+	XF_IME_PHASE_AWAIT     /* new composition started; waiting for remote evidence */
+} xfImePhase;
+
 struct xf_context
 {
 	rdpClientContext common;
@@ -322,6 +330,8 @@ struct xf_context
 	BOOL railplusImeEnabled;
 	BOOL railplusImeExternal;
 	Window railplusImeDismissed; /* candidate hidden locally pending next composition */
+	xfImePhase railplusImePhase;
+	BOOL railplusImeReturnRestore; /* remote evidence accepted while external */
 	Atom railplusImeOpacity;
 	Atom railplusImeCompositor;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
