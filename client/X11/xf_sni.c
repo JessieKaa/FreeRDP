@@ -423,8 +423,8 @@ static void sni_method_call(GDBusConnection* conn, const gchar* sender, const gc
 	}
 	if (g_strcmp0(method_name, "Activate") == 0)
 	{
-		sni_push_click(item->sni, item->key);
 		g_dbus_method_invocation_return_value(invocation, NULL);
+		sni_push_click(item->sni, item->key);
 		return;
 	}
 	if (g_strcmp0(method_name, "SecondaryActivate") == 0 ||
@@ -519,6 +519,17 @@ static void conn_close_done(GObject* src, GAsyncResult* res, gpointer user_data)
 	sni_op_done(sni);
 }
 
+/* An activation may immediately destroy its own window. Drain outstanding
+ * replies before closing that item's bus name, without blocking the worker. */
+static void item_flushed(GObject* src, GAsyncResult* res, gpointer user_data)
+{
+	GDBusConnection* conn = G_DBUS_CONNECTION(src);
+	GError* err = NULL;
+	if (!g_dbus_connection_flush_finish(conn, res, &err))
+		g_clear_error(&err);
+	g_dbus_connection_close(conn, NULL, conn_close_done, user_data);
+}
+
 static void item_detach_conn(xfSni* sni, xfSniItem* item, gboolean do_close)
 {
 	GDBusConnection* conn = item->conn;
@@ -541,7 +552,7 @@ static void item_detach_conn(xfSni* sni, xfSniItem* item, gboolean do_close)
 	if (do_close)
 	{
 		sni->pending++;
-		g_dbus_connection_close(conn, NULL, conn_close_done, sni);
+		g_dbus_connection_flush(conn, NULL, item_flushed, sni);
 	}
 	g_object_unref(conn);
 }
