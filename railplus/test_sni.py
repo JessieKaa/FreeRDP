@@ -43,7 +43,7 @@ bus.register_object('/StatusNotifierWatcher', node.interfaces[0], register, None
 assert call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
             'RequestName', '(su)', WATCHER, 4) == (1,)
 client = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE,
-                          env=dict(os.environ, RAILPLUS_TRAY='session', RAILPLUS_SHADOW='wecom', DISPLAY=''))
+                          env=dict(os.environ, RAILPLUS_TRAY='session', RAILPLUS_SHADOW='wecom', RAILPLUS_RESTORE='wecom', DISPLAY=''))
 try:
     wait_for(lambda: items)
     item = items[0]
@@ -76,12 +76,26 @@ try:
 
     wait_for(removed)
     assert call(*second, PROPS, 'Get', '(ss)', ITEM, 'Status') == ('Active',)
+    wait_for(lambda: len(items) == 4)
+    local = items[3]
+    local_props, = call(*local, PROPS, 'GetAll', '(s)', ITEM)
+    assert local_props['Id'] == 'railplus-wecom-restore'
+    assert local_props['Title'] == '企业微信（本地恢复）'
+    assert bytes(local_props['IconPixmap'][0][2]) == bytes.fromhex('ff445566') * 4
+    call(*local, ITEM, 'Activate', '(ii)', 0, 0)
+    item = second
+    wait_for(removed)
+    call(*local, ITEM, 'Activate', '(ii)', 0, 0)
+    item = local
+    wait_for(removed)
+    wait_for(lambda: len(items) == 5)
+    item = items[4]
+    assert call(*item, PROPS, 'Get', '(ss)', ITEM, 'Status') == ('Active',)
     client.stdin.write(b'q')
     client.stdin.flush()
     assert client.wait(timeout=4) == 0
-    item = second
     assert removed()
-    print('PASS: shadow geometry, ARGB, watcher restart, click, cache, distinct owners, hide/delete/disconnect')
+    print('PASS: shadow, ARGB, watcher restart, click, cache, distinct owners, hide/delete, local restore, stale clicks and disconnect')
 finally:
     if client.poll() is None:
         client.kill()

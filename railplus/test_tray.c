@@ -4,10 +4,20 @@
 #include <freerdp/update.h>
 #include <winpr/synch.h>
 #include "xfreerdp.h"
+#include "xf_rail_window_icons.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Failed: %s\n", #expr); return 1; } } while (0)
 
 static UINT sent;
+static UINT restored;
+
+static UINT restore(RailClientContext* rail, const RAIL_SYSCOMMAND_ORDER* order)
+{
+	(void)rail;
+	if (order->windowId != 888 || order->command != SC_RESTORE || restored++)
+		abort();
+	return 0;
+}
 static UINT receive(RailClientContext* rail, const RAIL_NOTIFY_EVENT_ORDER* order)
 {
 	(void)rail;
@@ -57,7 +67,7 @@ int main(void)
 	CHECK(test_shadow() == 0);
 	rdpWindowUpdate window = { 0 };
 	rdpUpdate update = { .window = &window };
-	RailClientContext rail = { .ClientNotifyEvent = receive };
+	RailClientContext rail = { .ClientNotifyEvent = receive, .ClientSystemCommand = restore };
 	xfContext xfc = { 0 };
 	rdpContext* ctx = &xfc.common.context;
 	xfc.log = WLog_Get("railplus.test");
@@ -97,6 +107,27 @@ int main(void)
 	CHECK(window.NotifyIconUpdate(ctx, &info, &state));
 	CHECK(getchar() == 'd');
 	CHECK(window.NotifyIconDelete(ctx, &info));
+	/* A local restore action must survive an unrelated remote delete. */
+	xfAppWindow target = { .xfc = &xfc, .windowId = 888, .title = "企业微信",
+	                       .rail_state = WINDOW_SHOW_MINIMIZED, .minimized = TRUE };
+	HashTable_ValueObject(xfc.railWindows)->fnObjectFree = NULL;
+	CHECK(HashTable_Insert(xfc.railWindows, &target.windowId, &target));
+	const long large[] = { 2, 2, 0xff445566, 0xff445566, 0xff445566, 0xff445566 };
+	const long small[] = { 1, 1, 0xff123456 };
+	CHECK(xf_rail_window_icons_update(&target.windowIcons, large, 6, NULL));
+	CHECK(xf_rail_window_icons_update(&target.windowIcons, small, 3, NULL));
+	xf_tray_update_restore(&xfc, &target);
+	CHECK(WaitForSingleObject(event, 8000) == WAIT_OBJECT_0);
+	xf_tray_dispatch(&xfc);
+	CHECK(restored == 1 && sent == 2);
+	CHECK(window.NotifyIconDelete(ctx, &second));
+	CHECK(WaitForSingleObject(event, 8000) == WAIT_OBJECT_0);
+	CHECK(xf_rail_del_window(&xfc, target.windowId));
+	xf_tray_dispatch(&xfc);
+	CHECK(restored == 1 && sent == 2);
+	xf_rail_window_icons_free(target.windowIcons);
+	/* Leave a registered remote item alive until channel teardown. */
+	CHECK(window.NotifyIconCreate(ctx, &second, &state));
 	CHECK(getchar() == 'q');
 	xf_tray_free(&xfc);
 	xf_tray_free(&xfc);

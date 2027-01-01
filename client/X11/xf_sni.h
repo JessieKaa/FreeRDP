@@ -23,6 +23,9 @@
 
 typedef struct xf_sni xfSni;
 
+/* Local window actions never share a key with a Windows NotifyIcon. */
+#define XF_SNI_LOCAL_BIT (1ULL << 63)
+
 /** Create a new SNI manager (spawns its own worker thread and GMainContext). */
 xfSni* xf_sni_new(void);
 

@@ -883,6 +883,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 	{
 		if (appWindow->title)
 			xf_SetWindowText(xfc, appWindow, appWindow->title);
+		xf_tray_update_restore(xfc, appWindow);
 	}
 
 	if (position_or_size_updated)
@@ -1115,6 +1116,7 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 	}
 	if (!changed)
 		return TRUE;
+	xf_tray_update_restore(xfc, railWindow);
 
 	unsigned long* property = nullptr;
 	size_t nelements = 0;
@@ -1253,6 +1255,9 @@ struct xf_tray
 	size_t count;
 	size_t capacity;
 	UINT64 nextKey;
+	BOOL localRestore;
+	UINT64 restoreKey;
+	UINT64 restoreWindow;
 	UINT32 nextPairAlias;
 	UINT32 nextOwnerAlias;
 	UINT64 aliasTick;
@@ -1453,11 +1458,54 @@ static void xf_tray_remove_at_locked(struct xf_tray* tray, size_t index)
 	memset(&tray->entries[tray->count], 0, sizeof(*tray->entries));
 }
 
+static void xf_tray_remove_restore_locked(xfTray* tray)
+{
+	if (tray->restoreKey)
+		xf_sni_remove(tray->sni, tray->restoreKey);
+	tray->restoreKey = 0;
+	tray->restoreWindow = 0;
+}
+
+static BOOL xf_restore_target(const xfAppWindow* window)
+{
+	return window && !window->override_redirect && !window->is_transient && window->title &&
+	       (strcmp(window->title, "企业微信") == 0);
+}
+
+void xf_tray_update_restore(xfContext* xfc, const xfAppWindow* window)
+{
+	xfTray* tray = xfc->tray;
+	if (!tray || !tray->localRestore || !tray->sni)
+		return;
+	EnterCriticalSection(&tray->lock);
+	if (!xf_restore_target(window))
+	{
+		if (tray->restoreKey && tray->restoreWindow == window->windowId)
+			xf_tray_remove_restore_locked(tray);
+	}
+	else if (!tray->restoreKey || tray->restoreWindow == window->windowId)
+	{
+		const UINT32* icon = xf_rail_window_icons_best(window->windowIcons, XF_TRAY_MAX_ICON_DIM);
+		if (icon)
+		{
+			if (!tray->restoreKey)
+			{
+				tray->restoreKey = XF_SNI_LOCAL_BIT | tray->nextKey++;
+				tray->restoreWindow = window->windowId;
+				WLog_Print(xfc->log, WLOG_INFO, "tray: local restore item created");
+			}
+			xf_sni_update(tray->sni, tray->restoreKey, icon[0], icon[1], &icon[2], TRUE);
+		}
+	}
+	LeaveCriticalSection(&tray->lock);
+}
+
 static void xf_tray_clear_locked(struct xf_tray* tray)
 {
 	if (!tray)
 		return;
 
+	xf_tray_remove_restore_locked(tray);
 	if (tray->sni)
 	{
 		for (size_t i = 0; i < tray->count; i++)
@@ -1879,6 +1927,8 @@ void xf_tray_init(xfContext* xfc)
 
 	tray->xfc = xfc;
 	tray->mode = mode;
+	const char* restore = getenv("RAILPLUS_RESTORE");
+	tray->localRestore = restore && (strcmp(restore, "wecom") == 0);
 	tray->nextKey = 1;
 	tray->nextPairAlias = 1;
 	tray->nextOwnerAlias = 1;
@@ -1939,6 +1989,35 @@ HANDLE xf_tray_event(xfContext* xfc)
 	return event;
 }
 
+static void xf_tray_restore(xfContext* xfc, UINT64 key)
+{
+	/* Window ownership precedes the tray lock everywhere, including deletion. */
+	xfTray* tray = xfc->tray;
+	xf_AppWindowsLock(xfc, FALSE);
+	EnterCriticalSection(&tray->lock);
+	xfAppWindow* window = (key == tray->restoreKey) ?
+	    xf_rail_get_window(xfc, tray->restoreWindow, TRUE, TRUE) : nullptr;
+	LeaveCriticalSection(&tray->lock);
+	if (xf_restore_target(window))
+	{
+		const BOOL hidden = window->rail_state == WINDOW_HIDE;
+		if ((hidden || window->minimized || window->rail_state == WINDOW_SHOW_MINIMIZED) &&
+		    xfc->rail && xfc->rail->ClientSystemCommand)
+		{
+			if (!xf_rail_send_client_system_command(xfc, window->windowId, SC_RESTORE))
+				WLog_Print(xfc->log, WLOG_WARN, "tray: remote restore request failed");
+		}
+		/* Never resurrect a withdrawn window with stale pixels. Let RAIL show it. */
+		if (!hidden && xfc->display && window->handle)
+		{
+			XMapRaised(xfc->display, window->handle);
+			xf_SendClientEvent(xfc, window->handle,
+			                   XInternAtom(xfc->display, "_NET_ACTIVE_WINDOW", False), 3, 2, 0, 0);
+		}
+	}
+	xf_AppWindowsUnlock(xfc, FALSE);
+}
+
 void xf_tray_dispatch(xfContext* xfc)
 {
 	if (!xfc)
@@ -1973,6 +2052,11 @@ void xf_tray_dispatch(xfContext* xfc)
 
 		if (!popped)
 			break;
+		if (key & XF_SNI_LOCAL_BIT)
+		{
+			xf_tray_restore(xfc, key);
+			continue;
+		}
 		if (!found)
 		{
 			WLog_Print(xfc->log, WLOG_WARN, "tray: click for unknown icon ignored");
@@ -2542,6 +2626,13 @@ BOOL xf_rail_del_window(xfContext* xfc, UINT64 id)
 
 	xf_AppWindowsLock(xfc, FALSE);
 	xfAppWindow* appWindow = xf_rail_get_window(xfc, id, TRUE, FALSE);
+	if (xfc->tray)
+	{
+		EnterCriticalSection(&xfc->tray->lock);
+		if (xfc->tray->restoreKey && xfc->tray->restoreWindow == id)
+			xf_tray_remove_restore_locked(xfc->tray);
+		LeaveCriticalSection(&xfc->tray->lock);
+	}
 	if (appWindow && (appWindow->handle == xfc->railplusFocusSyncWindow))
 		xfc->railplusFocusSyncWindow = None;
 	BOOL res = FALSE;

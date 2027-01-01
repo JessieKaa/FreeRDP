@@ -340,11 +340,13 @@ static GVariant* item_prop_variant(xfSniItem* item, const gchar* name)
 {
 	if (g_strcmp0(name, "Category") == 0)
 		return g_variant_new_string("ApplicationStatus");
+	if ((item->key & XF_SNI_LOCAL_BIT) && (g_strcmp0(name, "Id") == 0))
+		return g_variant_new_string("railplus-wecom-restore");
 	if (g_strcmp0(name, "Id") == 0)
 		return g_variant_new_take_string(g_strdup_printf("railplus-%" G_GUINT64_FORMAT,
 		                                                 (guint64)item->key));
 	if (g_strcmp0(name, "Title") == 0)
-		return g_variant_new_string("RemoteApp");
+		return g_variant_new_string((item->key & XF_SNI_LOCAL_BIT) ? "企业微信（本地恢复）" : "RemoteApp");
 	if (g_strcmp0(name, "Status") == 0)
 		return g_variant_new_string(item->visible ? "Active" : "Passive");
 	if (g_strcmp0(name, "WindowId") == 0)
@@ -366,7 +368,8 @@ static GVariant* item_prop_variant(xfSniItem* item, const gchar* name)
 	if (g_strcmp0(name, "AttentionMovieName") == 0)
 		return g_variant_new_string("");
 	if (g_strcmp0(name, "ToolTip") == 0)
-		return g_variant_new("(s@a(iiay)ss)", "", item_empty_pixmap_variant(), "", "");
+		return g_variant_new("(s@a(iiay)ss)", "", item_empty_pixmap_variant(),
+		                     (item->key & XF_SNI_LOCAL_BIT) ? "企业微信（本地恢复）" : "", "");
 	if (g_strcmp0(name, "ItemIsMenu") == 0)
 		return g_variant_new_boolean(FALSE);
 	return NULL;

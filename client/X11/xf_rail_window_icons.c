@@ -158,6 +158,21 @@ int xf_rail_window_icons_update(xfRailWindowIcons** icons, const long* property,
 	return 1;
 }
 
+const uint32_t* xf_rail_window_icons_best(const xfRailWindowIcons* icons, uint32_t limit)
+{
+	const xfRailWindowIconEntry* best = NULL;
+	if (!icons)
+		return NULL;
+	for (size_t i = 0; i < icons->count; i++)
+	{
+		const xfRailWindowIconEntry* entry = &icons->entries[i];
+		if (entry->data[0] <= limit && entry->data[1] <= limit &&
+		    (!best || entry->length > best->length))
+			best = entry;
+	}
+	return best ? best->data : NULL;
+}
+
 void xf_rail_window_icons_free(xfRailWindowIcons* icons)
 {
 	if (!icons)

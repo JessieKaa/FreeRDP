@@ -190,6 +190,8 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail);
 int xf_rail_uninit(xfContext* xfc, RailClientContext* rail);
 
 void xf_tray_init(xfContext* xfc);
+/* Called while holding the app window lock. */
+void xf_tray_update_restore(xfContext* xfc, const xfAppWindow* window);
 void xf_tray_free(xfContext* xfc);
 void xf_tray_dispatch(xfContext* xfc);
 HANDLE xf_tray_event(xfContext* xfc);

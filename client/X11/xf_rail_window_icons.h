@@ -19,6 +19,7 @@
 #define FREERDP_CLIENT_X11_RAIL_WINDOW_ICONS_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define XF_RAIL_WINDOW_ICON_MAX_SIZES 8u
 /* Maximum _NET_WM_ICON payload size in 32-bit CARDINAL values: 1 MiB. */
@@ -30,6 +31,8 @@ typedef struct xf_rail_window_icons xfRailWindowIcons;
 int xf_rail_window_icons_update(xfRailWindowIcons** icons, const long* property,
                                 size_t nelements, int* changed);
 void xf_rail_window_icons_free(xfRailWindowIcons* icons);
+/* Borrowed width, height, then ARGB; valid until the next update. */
+const uint32_t* xf_rail_window_icons_best(const xfRailWindowIcons* icons, uint32_t limit);
 
 /* Returns a newly allocated Xlib long-format array containing all retained icons. */
 int xf_rail_window_icons_serialize(const xfRailWindowIcons* icons, unsigned long** property,
