@@ -671,6 +671,183 @@ static UINT32 xf_railplus_focus_window_id(xfContext* xfc, Window window)
 	return id;
 }
 
+typedef enum
+{
+	XF_FOCUS_SCOPE_OTHER = 0,
+	XF_FOCUS_SCOPE_SESSION,
+	XF_FOCUS_SCOPE_UNCERTAIN
+} xfFocusScope;
+
+static xfFocusScope xf_railplus_focus_scope(xfContext* xfc, Window window, Window* appWindowOut)
+{
+	if (appWindowOut)
+		*appWindowOut = None;
+	if (!xfc || !xfc->display || (window == None))
+		return XF_FOCUS_SCOPE_UNCERTAIN;
+
+	const Window root = DefaultRootWindow(xfc->display);
+	if (window == root)
+		return XF_FOCUS_SCOPE_UNCERTAIN;
+
+	Window current = window;
+	for (unsigned int depth = 0; depth < 64; depth++)
+	{
+		if ((current == None) || (current == root))
+			return XF_FOCUS_SCOPE_OTHER;
+
+		if (xfc->window && (current == xfc->window->handle))
+			return XF_FOCUS_SCOPE_SESSION;
+
+		xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, current, TRUE);
+		if (appWindow)
+		{
+			if (appWindowOut)
+				*appWindowOut = current;
+			xf_rail_return_window(appWindow, FALSE, TRUE);
+			return XF_FOCUS_SCOPE_SESSION;
+		}
+
+		Window rootReturn = None;
+		Window parent = None;
+		Window* children = nullptr;
+		unsigned int numChildren = 0;
+		if (!XQueryTree(xfc->display, current, &rootReturn, &parent, &children, &numChildren))
+			return XF_FOCUS_SCOPE_UNCERTAIN;
+		if (children)
+			XFree(children);
+		if ((parent == None) || (parent == current))
+			return XF_FOCUS_SCOPE_UNCERTAIN;
+		current = parent;
+	}
+	return XF_FOCUS_SCOPE_UNCERTAIN;
+}
+
+static BOOL xf_railplus_focus_related(xfContext* xfc, Window child, Window ancestor, BOOL* related)
+{
+	*related = FALSE;
+	if (!xfc || !xfc->display || (child == None) || (ancestor == None))
+		return FALSE;
+
+	const Window root = DefaultRootWindow(xfc->display);
+	Window current = child;
+	for (unsigned int depth = 0; depth < 64; depth++)
+	{
+		if (current == ancestor)
+		{
+			*related = TRUE;
+			return TRUE;
+		}
+		if (current == None)
+			return FALSE;
+		if (current == root)
+			return TRUE;
+
+		Window rootReturn = None;
+		Window parent = None;
+		Window* children = nullptr;
+		unsigned int numChildren = 0;
+		if (!XQueryTree(xfc->display, current, &rootReturn, &parent, &children, &numChildren))
+			return FALSE;
+		if (children)
+			XFree(children);
+		if ((parent == None) || (parent == current))
+			return FALSE;
+		current = parent;
+	}
+	return FALSE;
+}
+
+static BOOL xf_railplus_focus_net_active(xfContext* xfc, Window* activeOut)
+{
+	*activeOut = None;
+	if (xfc->railplusFocusNetActive == None)
+		xfc->railplusFocusNetActive = XInternAtom(xfc->display, "_NET_ACTIVE_WINDOW", True);
+	if (xfc->railplusFocusNetActive == None)
+		return FALSE;
+
+	unsigned long nitems = 0;
+	unsigned long bytes = 0;
+	BYTE* prop = nullptr;
+	if (!xf_GetWindowProperty(xfc, DefaultRootWindow(xfc->display), xfc->railplusFocusNetActive,
+	                          1, &nitems, &bytes, &prop))
+		return FALSE;
+	if (!prop || (nitems < 1))
+	{
+		if (prop)
+			XFree(prop);
+		return FALSE;
+	}
+
+	const Atom* value = WINPR_PACKED_ALIGN_CAST(const Atom*, prop);
+	const Window active = (Window)value[0];
+	XFree(prop);
+	if (active == None)
+		return FALSE;
+	*activeOut = active;
+	return TRUE;
+}
+
+static void xf_railplus_focus_sync_confirm(xfContext* xfc)
+{
+	if (!xfc || !xfc->display)
+		return;
+	xfc->railplusFocusCheck = FALSE;
+	if (!xf_railplus_focus_sync(xfc) || !xfc->remote_app)
+		return;
+	if (!xfc->rail || !xfc->rail->ClientActivate || !xfc->railWindows)
+		return;
+
+	Window focus = None;
+	int revert = 0;
+	XGetInputFocus(xfc->display, &focus, &revert);
+	if ((focus == None) || (focus == PointerRoot))
+		return;
+
+	Window focusApp = None;
+	const xfFocusScope focusScope = xf_railplus_focus_scope(xfc, focus, &focusApp);
+	if (focusScope == XF_FOCUS_SCOPE_UNCERTAIN)
+		return;
+	if (focusScope == XF_FOCUS_SCOPE_SESSION)
+	{
+		if (focusApp == None)
+			return;
+		if (!xfc->railplusFocusSyncInactive)
+		{
+			xfc->railplusFocusSyncWindow = focusApp;
+			return;
+		}
+		if (xf_rail_send_activate(xfc, focusApp, TRUE))
+		{
+			xfc->railplusFocusSyncInactive = FALSE;
+			xfc->railplusFocusSyncWindow = focusApp;
+		}
+		return;
+	}
+
+	Window active = None;
+	if (!xf_railplus_focus_net_active(xfc, &active))
+		return;
+
+	BOOL related = FALSE;
+	if (!xf_railplus_focus_related(xfc, focus, active, &related))
+		return;
+	if (!related)
+	{
+		if (!xf_railplus_focus_related(xfc, active, focus, &related) || !related)
+			return;
+	}
+
+	Window activeApp = None;
+	if (xf_railplus_focus_scope(xfc, active, &activeApp) != XF_FOCUS_SCOPE_OTHER)
+		return;
+
+	const Window target = xfc->railplusFocusSyncWindow;
+	if ((target == None) || xfc->railplusFocusSyncInactive)
+		return;
+	if (xf_rail_send_activate(xfc, target, FALSE))
+		xfc->railplusFocusSyncInactive = TRUE;
+}
+
 static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL app)
 {
 	if (xf_railplus_focus_diag(xfc))
@@ -679,6 +856,9 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		                      event->detail);
 	if (event->mode == NotifyGrab)
 		return TRUE;
+
+	if (xf_railplus_focus_sync(xfc) && xfc->remote_app && (event->mode == NotifyNormal))
+		xfc->railplusFocusCheck = TRUE;
 
 	xfc->focused = TRUE;
 	/* RemoteApp focus can return without the FocusOut that releases forwarded keys, for
@@ -708,7 +888,9 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		 * window and Windows closes the menu again: the menu only flashes.
 		 * Skipping the notification keeps drop-down/context menus usable.
 		 *
-		 * See issues #4660, #1528 and #7460. */
+		 * See issues #4660, #1528 and #7460.
+		 * RAILPLUS_FOCUS=sync sends activation from the deferred check only when
+		 * returning from a confirmed external focus deactivation. */
 	}
 
 	xf_pointer_update_scale(xfc);
@@ -736,6 +918,16 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 		                      event->detail);
 	if (event->mode == NotifyUngrab)
 		return TRUE;
+
+	if (xf_railplus_focus_sync(xfc) && xfc->remote_app && (event->mode == NotifyNormal))
+	{
+		Window appWindowHandle = None;
+		if ((xf_railplus_focus_scope(xfc, event->window, &appWindowHandle) ==
+		     XF_FOCUS_SCOPE_SESSION) &&
+		    (appWindowHandle != None))
+			xfc->railplusFocusSyncWindow = appWindowHandle;
+		xfc->railplusFocusCheck = TRUE;
+	}
 
 	xfc->focused = FALSE;
 
@@ -1465,6 +1657,8 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 	}
 
 	LogDynAndXSync(xfc->log, xfc->display, FALSE);
+	if (xfc->railplusFocusCheck)
+		xf_railplus_focus_sync_confirm(xfc);
 	return status;
 }
 

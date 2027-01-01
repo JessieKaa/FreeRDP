@@ -145,6 +145,7 @@ BOOL xf_rail_send_client_system_command(xfContext* xfc, UINT64 windowId, UINT16 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_schedule_workarea(xfContext* xfc);
 
+/* Caller must hold the X11 lock. Does not modify window styles. */
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled);
 
@@ -193,8 +194,9 @@ void xf_tray_free(xfContext* xfc);
 void xf_tray_dispatch(xfContext* xfc);
 HANDLE xf_tray_event(xfContext* xfc);
 
-/* RAILPLUS_FOCUS=diagnostic: opt-in, observational only, anonymous aliases, no raw ids. */
+/* RAILPLUS_FOCUS: opt-in anonymous diagnostics (diagnostic) and activation sync (sync). */
 BOOL xf_railplus_focus_diag(xfContext* xfc);
+BOOL xf_railplus_focus_sync(xfContext* xfc);
 UINT32 xf_railplus_focus_app_id(xfContext* xfc, xfAppWindow* window);
 void xf_railplus_focus_log(xfContext* xfc, const char* fmt, ...);
 

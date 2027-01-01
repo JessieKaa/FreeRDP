@@ -48,17 +48,34 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-/* RAILPLUS_FOCUS=diagnostic: opt-in anonymous focus diagnostics, purely observational. */
-BOOL xf_railplus_focus_diag(xfContext* xfc)
+/* RAILPLUS_FOCUS: diagnostic stays observational, sync adds activation sync and reuses the
+ * anonymous diagnostic logging helpers. */
+static UINT32 xf_railplus_focus_mode(xfContext* xfc)
 {
 	if (!xfc)
-		return FALSE;
+		return 1;
 	if (xfc->railplusFocusDiag == 0)
 	{
 		const char* env = getenv("RAILPLUS_FOCUS");
-		xfc->railplusFocusDiag = ((env != nullptr) && (strcmp(env, "diagnostic") == 0)) ? 2 : 1;
+		if ((env != nullptr) && (strcmp(env, "diagnostic") == 0))
+			xfc->railplusFocusDiag = 2;
+		else if ((env != nullptr) && (strcmp(env, "sync") == 0))
+			xfc->railplusFocusDiag = 3;
+		else
+			xfc->railplusFocusDiag = 1;
 	}
-	return xfc->railplusFocusDiag == 2;
+	return xfc->railplusFocusDiag;
+}
+
+BOOL xf_railplus_focus_diag(xfContext* xfc)
+{
+	const UINT32 mode = xf_railplus_focus_mode(xfc);
+	return (mode == 2) || (mode == 3);
+}
+
+BOOL xf_railplus_focus_sync(xfContext* xfc)
+{
+	return xf_railplus_focus_mode(xfc) == 3;
 }
 
 UINT32 xf_railplus_focus_app_id(xfContext* xfc, xfAppWindow* window)
@@ -296,7 +313,7 @@ BOOL xf_rail_schedule_workarea(xfContext* xfc)
 BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled)
 {
 	RAIL_ACTIVATE_ORDER activate = WINPR_C_ARRAY_INIT;
-	xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, xwindow, FALSE);
+	xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, xwindow, TRUE);
 
 	if (!appWindow)
 	{
@@ -305,18 +322,21 @@ BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled)
 		return TRUE;
 	}
 
-	if (enabled)
-		xf_SetWindowStyle(xfc, appWindow, appWindow->dwStyle, appWindow->dwExStyle);
-
+	/* Activation must not rewrite window styles/override-redirect hints. */
 	WINPR_ASSERT(appWindow->windowId <= UINT32_MAX);
 	activate.windowId = (UINT32)appWindow->windowId;
+	const UINT32 id = xf_railplus_focus_app_id(xfc, appWindow);
+	xf_rail_return_window(appWindow, FALSE, TRUE);
+
 	if (xf_railplus_focus_diag(xfc))
-		xf_railplus_focus_log(xfc, "Activate id=%" PRIu32 " enabled=%d",
-		                      xf_railplus_focus_app_id(xfc, appWindow), enabled ? 1 : 0);
-	xf_rail_return_window(appWindow, FALSE, FALSE);
+		xf_railplus_focus_log(xfc, "Activate id=%" PRIu32 " enabled=%d", id, enabled ? 1 : 0);
+
+	RailClientContext* rail = xfc->rail;
+	if (!rail || !rail->ClientActivate)
+		return FALSE;
 
 	activate.enabled = enabled;
-	const UINT rc = xfc->rail->ClientActivate(xfc->rail, &activate);
+	const UINT rc = rail->ClientActivate(rail, &activate);
 	return rc == CHANNEL_RC_OK;
 }
 
@@ -2200,6 +2220,10 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 
 	xf_lock_x11(xfc);
 	xfc->rail = rail;
+	xfc->railplusFocusCheck = FALSE;
+	xfc->railplusFocusSyncInactive = FALSE;
+	xfc->railplusFocusSyncWindow = None;
+	xfc->railplusFocusNetActive = None;
 	xf_rail_register_update_callbacks(context->update);
 	rail->custom = (void*)xfc;
 	rail->ServerExecuteResult = xf_rail_server_execute_result;
@@ -2259,6 +2283,10 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 		RailIconCache_Free(xfc->railIconCache);
 		xfc->railIconCache = nullptr;
 	}
+	xfc->railplusFocusCheck = FALSE;
+	xfc->railplusFocusSyncInactive = FALSE;
+	xfc->railplusFocusSyncWindow = None;
+	xfc->railplusFocusNetActive = None;
 	xf_unlock_x11(xfc);
 
 	return 1;
@@ -2302,6 +2330,9 @@ BOOL xf_rail_del_window(xfContext* xfc, UINT64 id)
 		return FALSE;
 
 	xf_AppWindowsLock(xfc, FALSE);
+	xfAppWindow* appWindow = xf_rail_get_window(xfc, id, TRUE, FALSE);
+	if (appWindow && (appWindow->handle == xfc->railplusFocusSyncWindow))
+		xfc->railplusFocusSyncWindow = None;
 	BOOL res = FALSE;
 	if (xfc->railWindows)
 		res = HashTable_Remove(xfc->railWindows, &id);

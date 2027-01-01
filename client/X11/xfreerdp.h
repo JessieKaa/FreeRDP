@@ -306,9 +306,14 @@ struct xf_context
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
 	xfTray* tray;
-	/* RAILPLUS_FOCUS=diagnostic: cached env flag (0 unknown, 1 off, 2 on), alias counter */
+	/* RAILPLUS_FOCUS: cached mode (0 unknown, 1 off, 2 diagnostic, 3 sync), alias counter */
 	UINT32 railplusFocusDiag;
 	UINT32 railplusFocusNext;
+	/* RAILPLUS_FOCUS=sync: deferred external-focus confirmation state, anonymous only. */
+	BOOL railplusFocusCheck;
+	BOOL railplusFocusSyncInactive;
+	Window railplusFocusSyncWindow;
+	Atom railplusFocusNetActive;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 
