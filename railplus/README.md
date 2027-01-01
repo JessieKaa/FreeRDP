@@ -2,21 +2,53 @@
 
 [版本变更记录、已知限制与资源基线](CHANGELOG.md)
 
-`railplus/rp8` 从 rp7 `98b13d6` 分出。运行源码根目录的 `railplus/build.sh` 和 `railplus/test.sh`，默认使用 `~/application/freerdp-railplus/build-rp8` 和 `releases/3.35.1-rp8`。本机入口 `wecom-rp8` 链接到 `rp8/railplus/launcher/wecom-rp8`，独立于 `current`。
+`railplus/rp8` 从 rp7 `98b13d6` 分出。运行源码根目录的 `railplus/build.sh` 和 `railplus/test.sh`，默认使用 `~/application/freerdp-railplus/build-rp8` 和 `releases/3.35.1-rp8`。本机诊断入口 `wecom-rp8` 链接到 `rp8/railplus/launcher/wecom-rp8`，独立于 `current`。
 
-正常断开旧连接后，在桌面终端运行下列一条命令。保持单个连接，回退时正常断开再运行 `~/application/freerdp-railplus/wecom-rp7`。
+## rp8 总结
+
+- 在 rp7 的性能统计基础上增加 X11 尾部批量同步、可选 GFX 隐藏辅助窗缓冲回收和同窗脏矩形合并；三者分别由 `RAILPLUS_BATCH_SYNC`、`RAILPLUS_LAZY_PIXMAP`、`RAILPLUS_MERGE_DIRTY` 控制。
+- 实测 rp7/rp8 活跃单位事件同步约减少 6.6%（非受控测量）。
+- `lazy` 首 140 秒回收/延迟均为 0，原因尚未确定。
+- `merge` 90 秒内 `dirty_in` 2346 降至 `dirty_out` 1531，减少 34.74%；403 个批次最大耗时 4.833 ms，慢绘制为 0。该结果不是 FPS 提升，也不等同于端到端延迟改善。
+- 默认配置用户反馈比较流畅；`merge` 的视觉效果尚未确认。
+- 新增日常入口，独立于旧版入口；默认 `batch=1`、`lazy=0`、`merge=1`、`perf=0`。原 `wecom-rp8` 诊断入口默认保持不变（`batch=1`、`lazy=0`、`merge=0`、`perf=1`）。
+
+## 日常入口
+
+日常脚本安装为 `~/.local/bin/wecom-railplus.sh`，桌面入口安装为 `~/.local/share/applications/wecom-railplus.desktop`。在应用菜单搜索“企业微信 (RailPlus)”或双击桌面同名图标。`Terminal=true` 用于交互登录和证书核验，运行期间请保留终端。桌面通常不继承在另一个终端临时导出的变量。脚本不接受额外参数。
+
+在已配置 `wecom-rp8` 的机器上，从源码根目录安装或更新这两个文件：
+
+```sh
+install -Dm755 railplus/launcher/wecom-railplus.sh ~/.local/bin/wecom-railplus.sh
+install -Dm644 railplus/launcher/wecom-railplus.desktop ~/.local/share/applications/wecom-railplus.desktop
+install -m755 railplus/launcher/wecom-railplus.desktop "$(xdg-user-dir DESKTOP)/wecom-railplus.desktop"
+```
+
+也可以直接运行：
+
+```sh
+~/.local/bin/wecom-railplus.sh
+```
+
+脚本默认设置 `RAILPLUS_BATCH_SYNC=1`、`RAILPLUS_LAZY_PIXMAP=0`、`RAILPLUS_MERGE_DIRTY=1`、`RAILPLUS_PERF=0`。如果环境变量已设置则沿用；四项只接受 `0` 或 `1`，其他值在启动前报错。脚本保留 `RAILPLUS_DOMAIN` 和 `RAILPLUS_PASSWORD` 环境变量并交给 rp8 现有安全凭据机制；有凭据时沿用，未提供时由 FreeRDP 在终端交互提示。不要将明文密码写入命令历史、配置文件或仓库，凭据用法见[启动器说明](launcher/README.md#wecom-rp8)。
+
+脚本复用 `~/application/freerdp-railplus/wecom-rp8` 的连接互斥和证书校验。同一 Windows 单用户会话一次只启动一个入口；正常断开旧连接后再启动。回退时正常退出并运行 `~/application/freerdp-railplus/wecom-rp7`。
+
+## rp8 专用诊断入口
+
+`wecom-rp8` 的默认值保持不变，用于诊断和对比测量：
 
 ```sh
 ~/application/freerdp-railplus/wecom-rp8
 ```
 
-- 默认 `RAILPLUS_BATCH_SYNC=1`：RemoteApp 每 32 个到达同步点的事件或队列排空时同步。用 `RAILPLUS_BATCH_SYNC=0` 启动同一版本可比较逐事件模式；比较时保持其余开关不变。
-- `RAILPLUS_LAZY_PIXMAP=0`：实验项。设为 1 仅尝试回收未映射、面积至少 262144 像素且有对应 GFX surface 的大型辅助窗缓冲。首次分配不推迟。恢复依赖 surface 仍可用；若黑窗或残影，断开后关闭此项。
-- `RAILPLUS_MERGE_DIRTY=0`：实验项。设为 1 尝试合并单个 GFX surface 内最多 128 个完全重复或严格相邻的矩形，不扩展像素覆盖范围。
+- `RAILPLUS_BATCH_SYNC=1`：RemoteApp 每 32 个到达同步点的事件或队列排空时同步，保留绘制和窗口管理同步点。用 `RAILPLUS_BATCH_SYNC=0` 启动同一版本可比较逐事件模式；比较时保持其余开关不变。
+- `RAILPLUS_LAZY_PIXMAP=0`：实验项，诊断入口默认关闭。设为 1 仅尝试回收未映射、面积至少 262144 像素且有对应 GFX surface 的大型辅助窗缓冲。首次分配不推迟。恢复依赖 surface 仍可用；若出现黑窗或残影，断开后关闭此项。
+- `RAILPLUS_MERGE_DIRTY=0`：实验项，诊断入口默认关闭，日常入口默认开启。设为 1 尝试合并单个 GFX surface 内最多 128 个完全重复或严格相邻的矩形，不扩展像素覆盖范围。
+- `RAILPLUS_PERF=1`：诊断入口默认开启性能统计，追加数字汇总至 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp8-perf.log`（0600）。`RAILPLUS_PERF=0` 仅关闭统计和文件输出。客户端自身及通用入口仍默认关闭。
 
-`wecom-rp8` 专用入口默认开启性能统计，追加数字汇总至 `${XDG_STATE_HOME:-$HOME/.local/state}/freerdp-railplus/wecom-rp8-perf.log`（0600）。`RAILPLUS_PERF=0` 仅关闭统计和文件输出。客户端自身及通用入口仍默认关闭。凭据使用见[启动器说明](launcher/README.md#wecom-rp8)。
-
-启用时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
+启用性能统计时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
 
 | 字段 | 如何理解 |
 | --- | --- |
@@ -37,6 +69,13 @@
 | `ime` / `ime_us` / `shadow` / `shadow_us` | 候选窗评估/选择及阴影窗口表扫描次数、各自累计墙钟耗时（微秒），含等待时间，不代表 CPU 占用。 |
 
 建议分别记录后台静置、前台静置、连续输入、滚动和拖动缩放，每种场景至少 30 秒。对齐时间戳与 `pidstat` 的 Xorg、Cinnamon、xfreerdp3 和 Windows VM 数据。重点区分“隐藏缓冲占空间”和“未映射时仍绘制”，以及事件数与同步调用的关系。诊断数据用于确定后续优化优先级。
+
+## 已知限制与验证状态
+
+- 上述实测为非受控观测，不能替代控制变量基准；`merge` 的矩形数量与绘制耗时下降不等于 FPS 或端到端延迟提升，其视觉正确性仍需逐场景确认。
+- `lazy` 首 140 秒回收/延迟均为 0，尚未确定原因；暂不能据此判断其内存或性能收益。启用后如遇黑窗、残影或候选窗异常，应断开后关闭。
+- `wecom-rp8` 的离线测试覆盖开关、日志、凭据管道和环境清理；不会建立真实 RDP 连接。真实桌面上的事件分批、交互延迟、视觉效果及内存收益仍需单独实测。
+- 凭据环境变量会被该 shell 启动的其他程序继承。请使用专用终端，不要把明文密码写入历史、配置或仓库；运行日志只应分享汇总行。
 
 ## 以下为 rp6 基线说明
 
