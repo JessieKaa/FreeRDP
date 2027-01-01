@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
-build="$root/build"
+build="$root/build-rp2"
 cmake --build "$build" --parallel "${JOBS:-8}" --target railplus-test-icons railplus-test-tray
 "$build/client/X11/railplus-test-icons"
 G_DEBUG=fatal-warnings dbus-run-session -- /usr/bin/python3 "$here/test_sni.py" "$build/client/X11/railplus-test-tray"

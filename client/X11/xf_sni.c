@@ -18,6 +18,9 @@
 #include "xf_sni.h"
 
 #include <gio/gio.h>
+#include <winpr/wlog.h>
+
+#define SNI_LOG "com.freerdp.client.x11.sni"
 #include <string.h>
 
 #define SNI_IFACE "org.kde.StatusNotifierItem"
@@ -598,15 +601,21 @@ static void item_register_done_cb(GObject* src, GAsyncResult* res, gpointer user
 	if (ret)
 	{
 		item->watcher_registered = TRUE;
+		WLog_INFO(SNI_LOG, "tray: Watcher registered item=%" G_GUINT64_FORMAT,
+		          (guint64)item->key);
 		g_variant_unref(ret);
 	}
 	else
 	{
 		item->watcher_registered = FALSE;
 		const gboolean cancelled = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
-		g_clear_error(&err);
 		if (!cancelled)
+		{
+			WLog_WARN(SNI_LOG, "tray: Watcher registration failed item=%" G_GUINT64_FORMAT
+			          " code=%d", (guint64)item->key, err ? err->code : -1);
 			item_conn_failed(sni);
+		}
+		g_clear_error(&err);
 	}
 	item_unref(item);
 }
@@ -745,6 +754,7 @@ static void watcher_appeared_cb(GDBusConnection* conn, const gchar* name, const 
 	(void)name;
 	(void)name_owner;
 	sni->watcher_present = TRUE;
+	WLog_INFO(SNI_LOG, "tray: StatusNotifierWatcher available");
 	for (guint i = 0; i < sni->items->len; i++)
 	{
 		xfSniItem* item = g_ptr_array_index(sni->items, i);
