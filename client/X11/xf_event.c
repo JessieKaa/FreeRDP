@@ -1180,6 +1180,8 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 		else
 		{
 			xf_railplus_focus_sync_request(xfc);
+			/* Let the WM finish transferring focus. A subsequent FocusIn supersedes this. */
+			xfc->railplusFocusDeadline += XF_FOCUS_SYNC_RETRY_MS;
 			if (xf_railplus_focus_diag(xfc))
 				xf_railplus_focus_log(xfc, "Sync request source=FocusOut id=%" PRIu32,
 				                      xf_railplus_focus_window_id(xfc, event->window));

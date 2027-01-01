@@ -1,4 +1,11 @@
-# RailPlus 3.35.1-rp2（X11 试验版）
+# RailPlus 3.35.1-rp3（X11 试验版）
+
+本工作树 `railplus/rp3` 的 `railplus/build.sh` 和 `railplus/test.sh` 使用独立的 `build-rp3` 与 `releases/3.35.1-rp3`。结束原连接后执行 `~/application/freerdp-railplus/wecom-rp3`，链接指向 `rp3/railplus/launcher/wecom-rp3`，原有入口均保留。
+
+- 选择中文输入候选时切换至本地浏览器并返回，核对 `RAILPLUS_FOCUS Sync deactivate`、`Sync restore` 或 `Sync giveup`。正常失焦后 40 ms 开始确认，最多 12 次；不通过强制 unmap 隐藏候选窗。检查正常菜单和内部转焦。
+- 托盘日志的 `item` 是一次本地注册的生命周期，`pair` 是匿名远端窗口与图标编号组合，`owner` 是匿名所属窗口，`focus` 可与焦点日志对照，0 表示未匹配。`versionSrc=default` 表示没有提供版本。`lifetimeMs` 是收到删除时的本地存活时长。短暂图标仍尊重远端删除；匿名编号不能单独证明应用归属。
+
+## 以下为 rp2 基线说明
 
 本工作树为 `railplus/rp2`，使用 `build-rp2` 和 `releases/3.35.1-rp2`，不切换 `current`。构建和测试仍用本工作树的 `railplus/build.sh` 和 `railplus/test.sh`。
 

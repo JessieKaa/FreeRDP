@@ -317,9 +317,8 @@ BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled)
 
 	if (!appWindow)
 	{
-		WLog_Print(xfc->log, WLOG_DEBUG, "xf_rail_send_activate: ignoring unknown window 0x%08lx",
-		           xwindow);
-		return TRUE;
+		WLog_Print(xfc->log, WLOG_DEBUG, "xf_rail_send_activate: window no longer exists");
+		return FALSE;
 	}
 
 	/* Activation must not rewrite window styles/override-redirect hints. */

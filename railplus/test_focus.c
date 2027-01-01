@@ -96,8 +96,12 @@ int main(void)
 	CHECK(xf_event_focus_sync_timeout(&xfc) == INFINITE);
 	/* Focus has moved to a child of a local app but Muffin still reports RemoteApp. */
 	xfc.railplusFocusCheck = TRUE;
+	xfc.railplusFocusDeadline = GetTickCount64() + 1000;
 	xf_event_focus_sync_poll(&xfc);
-	CHECK(sent == 0 && xfc.railplusFocusCheck);
+	CHECK(sent == 0 && xfc.railplusFocusAttempts == 0);
+	xfc.railplusFocusDeadline = 0;
+	xf_event_focus_sync_poll(&xfc);
+	CHECK(sent == 0 && xfc.railplusFocusCheck && xfc.railplusFocusAttempts == 1);
 	CHECK(xf_event_focus_sync_timeout(&xfc) <= 40);
 	active = LOCAL;
 	xfc.railplusFocusDeadline = 0;
