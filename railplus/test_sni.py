@@ -51,8 +51,19 @@ try:
     assert props['Status'] == 'Active', props
     width, height, data = props['IconPixmap'][0]
     assert (width, height) == (2, 2) and bytes(data) == bytes.fromhex('ff112233') * 4, data
+    for method in ('ReleaseName', 'RequestName'):
+        args = ('(s)', WATCHER) if method == 'ReleaseName' else ('(su)', WATCHER, 4)
+        assert call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                    method, *args) == (1,)
+    wait_for(lambda: len(items) == 2)
+    assert items[1] == item
     call(*item, ITEM, 'Activate', '(ii)', 0, 0)
     wait_for(lambda: call(*item, PROPS, 'Get', '(ss)', ITEM, 'Status') == ('Passive',))
+    wait_for(lambda: len(items) == 3)
+    second = items[2]
+    assert second != item
+    cached, = call(*second, PROPS, 'GetAll', '(s)', ITEM)
+    assert cached['IconPixmap'] == props['IconPixmap'] and cached['Status'] == 'Active'
     client.stdin.write(b'd')
     client.stdin.flush()
 
@@ -64,10 +75,13 @@ try:
         return False
 
     wait_for(removed)
+    assert call(*second, PROPS, 'Get', '(ss)', ITEM, 'Status') == ('Active',)
     client.stdin.write(b'q')
     client.stdin.flush()
     assert client.wait(timeout=4) == 0
-    print('PASS: NotifyIcon -> SNI ARGB -> Activate -> RAIL -> Passive -> Delete')
+    item = second
+    assert removed()
+    print('PASS: ARGB, watcher restart, click, cache, distinct owners, hide/delete/disconnect')
 finally:
     if client.poll() is None:
         client.kill()

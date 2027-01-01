@@ -52,6 +52,11 @@ int main(void)
 	CHECK(sent == 2);
 	info.fieldFlags = WINDOW_ORDER_CACHED_ICON;
 	CHECK(window.NotifyIconUpdate(ctx, &info, &state));
+	/* Same icon number on a different owner: resolve solely from the cache. */
+	WINDOW_ORDER_INFO second = info;
+	second.windowId++;
+	second.fieldFlags |= WINDOW_ORDER_STATE_NEW;
+	CHECK(window.NotifyIconCreate(ctx, &second, &state));
 	info.fieldFlags = WINDOW_ORDER_FIELD_NOTIFY_STATE;
 	state.state = 1;
 	CHECK(window.NotifyIconUpdate(ctx, &info, &state));
