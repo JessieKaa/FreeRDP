@@ -475,6 +475,7 @@ static BOOL xf_end_paint(rdpContext* context)
 				return FALSE;
 		}
 
+		RP_PERF_COUNT(xfc, FLUSH);
 		LogDynAndXFlush(xfc->log, xfc->display);
 		xf_unlock_x11(xfc);
 	}
@@ -748,6 +749,7 @@ BOOL xf_create_window(xfContext* xfc)
 	LogDynAndXFillRectangle(xfc->log, xfc->display, xfc->primary, xfc->gc, 0, 0,
 	                        freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	                        freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+	RP_PERF_COUNT(xfc, FLUSH);
 	LogDynAndXFlush(xfc->log, xfc->display);
 
 	return TRUE;
@@ -915,6 +917,7 @@ static BOOL xf_get_pixmap_info(xfContext* xfc)
 		if (pf->depth == xfc->depth)
 		{
 			xfc->scanline_pad = pf->scanline_pad;
+			xfc->perf.pixmapBpp = pf->bits_per_pixel;
 			break;
 		}
 	}
@@ -1503,6 +1506,8 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 	}
 
 	inputEvent = xfc->x11event;
+	if (xfc->perf.enabled)
+		xf_perf_begin(xfc, GetTickCount64());
 
 	while (!freerdp_shall_disconnect_context(instance->context))
 	{
@@ -1552,6 +1557,8 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 				timeout = focusTimeout;
 		}
 
+		if (xfc->perf.enabled)
+			timeout = xf_perf_poll(xfc, timeout);
 		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
 
 		if (waitStatus == WAIT_FAILED)
@@ -1564,7 +1571,11 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 				xf_event_focus_sync_reset(xfc, "reconnect");
 				xf_reconnect_close(xfc);
 				if (reconnected)
+				{
+					if (xfc->perf.enabled)
+						xf_perf_begin(xfc, GetTickCount64());
 					continue;
+				}
 				else
 				{
 					/*
@@ -1977,6 +1988,7 @@ static BOOL xfreerdp_client_new(freerdp* instance, rdpContext* context)
 	WINPR_ASSERT(!xfc->display);
 	WINPR_ASSERT(!xfc->mutex);
 	WINPR_ASSERT(!xfc->x11event);
+	xf_perf_init(xfc);
 	instance->PreConnect = xf_pre_connect;
 	instance->PostConnect = xf_post_connect;
 	instance->RetryDialog = xf_retry_dialog;

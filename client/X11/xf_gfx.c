@@ -98,6 +98,9 @@ static UINT xf_OutputUpdate(xfContext* xfc, xfGfxSurface* surface)
 
 		if (xfc->remote_app)
 		{
+			if (xfc->perf.enabled)
+				xf_perf_blit(&xfc->perf, XF_PERF_PUT, dwidth, dheight,
+				             surface->gdi.outputTargetWidth, surface->gdi.outputTargetHeight);
 			LogDynAndXPutImage(xfc->log, xfc->display, xfc->primary, xfc->gc, surface->image,
 			                   WINPR_ASSERTING_INT_CAST(int, nXSrc),
 			                   WINPR_ASSERTING_INT_CAST(int, nYSrc),
@@ -135,6 +138,7 @@ static UINT xf_OutputUpdate(xfContext* xfc, xfGfxSurface* surface)
 fail:
 	region16_clear(&surface->gdi.invalidRegion);
 	LogDynAndXSetClipMask(xfc->log, xfc->display, xfc->gc, None);
+	RP_PERF_COUNT(xfc, SYNC);
 	LogDynAndXSync(xfc->log, xfc->display, False);
 	xf_unlock_x11(xfc);
 	return rc;

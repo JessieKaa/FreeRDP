@@ -48,6 +48,8 @@ set(SRCS
     xf_gfx.h
     xf_rail.c
     xf_rail.h
+    xf_perf.c
+    xf_perf.h
     xf_rail_window_icons.c
     xf_rail_window_icons.h
     xf_sni.c
@@ -203,6 +205,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${PRIV_LIBS})
 
 add_executable(railplus-test-icons EXCLUDE_FROM_ALL test/TestX11RailWindowIcons.c xf_rail_window_icons.c)
 if(NOT CLIENT_INTERFACE_SHARED)
+  add_executable(railplus-test-perf EXCLUDE_FROM_ALL ../../railplus/test_perf.c)
+  target_include_directories(railplus-test-perf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(railplus-test-perf PRIVATE ${PROJECT_NAME})
   add_executable(railplus-test-tray EXCLUDE_FROM_ALL ../../railplus/test_tray.c)
   target_include_directories(railplus-test-tray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(railplus-test-tray PRIVATE ${PROJECT_NAME})

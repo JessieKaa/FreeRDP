@@ -32,6 +32,7 @@
 #include "xf_cliprdr.h"
 #include "xf_video.h"
 #include "xf_rail.h"
+#include "xf_perf.h"
 
 #ifdef WITH_XCURSOR
 #include <X11/Xcursor/Xcursor.h>
@@ -155,6 +156,7 @@ typedef enum
 struct xf_context
 {
 	rdpClientContext common;
+	xfPerf perf;
 
 	GC gc;
 	int xfds;
