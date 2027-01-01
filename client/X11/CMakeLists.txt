@@ -57,6 +57,8 @@ set(SRCS
     xf_input.c
     xf_input.h
     xf_debug.h
+    xf_dirty.c
+    xf_dirty.h
     xf_ime.c
     xf_ime.h
     xf_event.c
@@ -205,6 +207,11 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${PRIV_LIBS})
 
 add_executable(railplus-test-icons EXCLUDE_FROM_ALL test/TestX11RailWindowIcons.c xf_rail_window_icons.c)
 if(NOT CLIENT_INTERFACE_SHARED)
+  foreach(name sync dirty)
+    add_executable(railplus-test-${name} EXCLUDE_FROM_ALL ../../railplus/test_${name}.c)
+    target_include_directories(railplus-test-${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(railplus-test-${name} PRIVATE ${PROJECT_NAME})
+  endforeach()
   add_executable(railplus-test-perf EXCLUDE_FROM_ALL ../../railplus/test_perf.c)
   target_include_directories(railplus-test-perf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(railplus-test-perf PRIVATE ${PROJECT_NAME})

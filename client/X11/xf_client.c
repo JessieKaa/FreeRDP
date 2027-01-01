@@ -543,38 +543,34 @@ static BOOL xf_process_x_events(freerdp* instance)
 	BOOL status = TRUE;
 	xfContext* xfc = (xfContext*)instance->context;
 
-	for (;;)
+	int pending = 1;
+	while (pending)
 	{
-		BOOL processed = FALSE;
-
 		xf_lock_x11(xfc);
-		if (XPending(xfc->display))
+		pending = XPending(xfc->display);
+		if (pending)
 		{
 			XEvent xevent = WINPR_C_ARRAY_INIT;
 
 			XNextEvent(xfc->display, &xevent);
 			status = xf_event_process(instance, &xevent);
-			processed = TRUE;
-			/* Early exit from xf_event_process must not drop a deferred sync. */
-			if (!status)
-				(void)xf_event_sync_flush(xfc);
 		}
-		else
+		else if (xf_event_sync_flush(xfc))
 		{
-			/* Queue drained: flush a deferred sync while the X11 lock is held. XSync may queue
-			 * new X events, so keep processing instead of leaving them for the wait. */
-			if (xf_event_sync_flush(xfc))
-				processed = (XPending(xfc->display) != 0);
+			/* XSync can move events from the socket into Xlib's local queue. */
+			pending = XPending(xfc->display);
 		}
 		xf_unlock_x11(xfc);
 
+		if (status)
+			status = xf_event_update_screen(instance);
 		if (!status)
+		{
+			xf_lock_x11(xfc);
+			(void)xf_event_sync_flush(xfc);
+			xf_unlock_x11(xfc);
 			break;
-		if (!processed)
-			break;
-		status = xf_event_update_screen(instance);
-		if (!status)
-			break;
+		}
 	}
 
 	/* RAILPLUS_FOCUS=sync: recheck once per batch, never inside the per-event path. */

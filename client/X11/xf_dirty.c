@@ -87,49 +87,27 @@ UINT32 xf_dirty_merge(const RECTANGLE_16* src, UINT32 count, RECTANGLE_16* dst, 
 	if ((count == 0) || (count > XF_DIRTY_LIMIT))
 		return 0;
 
+	/* Only the incoming rectangle can introduce new adjacencies. Each restart
+	 * consumes one previous rectangle, so at most 2*count scans are needed. */
 	for (i = 0; i < count; i++)
 	{
-		if (!rect_valid(&src[i]))
+		RECTANGLE_16 r = src[i];
+		if (!rect_valid(&r))
 			return 0;
-		work[i] = src[i];
-	}
-	n = count;
-
-	BOOL merged = FALSE;
-	BOOL changed = TRUE;
-	/* Each successful step removes at least one rectangle, so the outer loop
-	 * runs at most count-1 times. */
-	while (changed && (n > 1))
-	{
-		changed = FALSE;
-		for (i = 0; i < n && !changed; i++)
+		for (UINT32 j = 0; j < n; )
 		{
-			UINT32 j = 0;
-			for (j = i + 1; j < n; j++)
+			if (rect_equal(&r, &work[j]) || rect_merge_into(&r, &work[j]))
 			{
-				if (rect_equal(&work[i], &work[j]))
-				{
-					for (UINT32 k = j; k + 1 < n; k++)
-						work[k] = work[k + 1];
-					n--;
-					merged = TRUE;
-					changed = TRUE;
-					break;
-				}
-				if (rect_merge_into(&work[i], &work[j]))
-				{
-					for (UINT32 k = j; k + 1 < n; k++)
-						work[k] = work[k + 1];
-					n--;
-					merged = TRUE;
-					changed = TRUE;
-					break;
-				}
+				work[j] = work[--n];
+				j = 0;
 			}
+			else
+				++j;
 		}
+		work[n++] = r;
 	}
 
-	if (!merged || (n == 0) || (n > capacity))
+	if ((n == count) || (n > capacity))
 		return 0;
 
 	for (i = 0; i < n; i++)

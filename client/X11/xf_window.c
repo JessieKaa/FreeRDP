@@ -68,6 +68,7 @@
 
 #include "xf_window.h"
 #include "xf_ime.h"
+#include "xf_dirty.h"
 
 /* Extended Window Manager Hints: http://standards.freedesktop.org/wm-spec/wm-spec-1.3.html */
 
@@ -1985,6 +1986,25 @@ static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alread
 			rects = &fullRect;
 			nrects = 1;
 		}
+	}
+
+	/* Merge damage only within this remote surface. Never alter the shared invalid region. */
+	RECTANGLE_16 merged[XF_DIRTY_LIMIT];
+	if (hasDamage)
+	{
+		if (xfc->perf.enabled)
+			xf_perf_add(&xfc->perf, XF_PERF_DIRTY_IN, nrects);
+		if (xfc->perf.mergeDirty && nrects > 1 && nrects <= XF_DIRTY_LIMIT)
+		{
+			const UINT32 count = xf_dirty_merge(rects, nrects, merged, ARRAYSIZE(merged));
+			if (count)
+			{
+				rects = merged;
+				nrects = count;
+			}
+		}
+		if (xfc->perf.enabled)
+			xf_perf_add(&xfc->perf, XF_PERF_DIRTY_OUT, nrects);
 	}
 
 	if (swGdi)

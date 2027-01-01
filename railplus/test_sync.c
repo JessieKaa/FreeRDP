@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* RAILPLUS batch sync helper test. Pure state machine checks, no X display connection. */
+/* Exercise the state machine and event dispatch without opening an X display. */
 #include <freerdp/config.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +15,22 @@
 			return 1; \
 		} \
 	} while (0)
+
+Bool XGetEventData(Display* d, XGenericEventCookie* cookie)
+{
+	(void)d;
+	(void)cookie;
+	return False;
+}
+
+static unsigned calls;
+int XSync(Display* d, Bool discard)
+{
+	if (d || discard)
+		abort();
+	++calls;
+	return 1;
+}
 
 int main(void)
 {
@@ -74,6 +90,23 @@ int main(void)
 	xf_sync_batch_flushed(&batch);
 	CHECK(!xf_sync_batch_needs_flush(&batch));
 
-	printf("railplus-test-sync: ok\n");
+	freerdp instance = { 0 };
+	instance.context = &xfc.common.context;
+	xfc.log = WLog_Get("railplus.test");
+	xfc.common.context.settings = freerdp_settings_new(0);
+	CHECK(xfc.common.context.settings);
+	const XEvent event = { .type = NoExpose };
+	for (unsigned mode = 0; mode < 2; ++mode)
+	{
+		calls = 0;
+		xfc.perf.batchSync = mode != 0;
+		for (unsigned i = 0; i < 1000; ++i)
+			CHECK(xf_event_process(&instance, &event));
+		CHECK(xf_event_sync_flush(&xfc) == xfc.perf.batchSync);
+		CHECK(!xf_event_sync_flush(&xfc));
+		CHECK(calls == (mode ? 32u : 1000u));
+	}
+	freerdp_settings_free(xfc.common.context.settings);
+	puts("railplus-test-sync: 1000 synthetic events, 1000 vs 32 XSync calls");
 	return 0;
 }
