@@ -1366,7 +1366,6 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->is_transient = FALSE;
 	appWindow->override_redirect = FALSE;
 	appWindow->shadowSuppressed = FALSE;
-	xf_ime_window_reset(appWindow);
 	appWindow->rail_state = 0;
 	appWindow->maxVert = FALSE;
 	appWindow->maxHorz = FALSE;
@@ -1822,7 +1821,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 	if (xfc->appWindow == appWindow)
 		xfc->appWindow = nullptr;
 
-	xf_ime_window_destroyed(xfc, appWindow);
+	xf_ime_restore(xfc, appWindow);
 
 	if (appWindow->gc)
 		LogDynAndXFreeGC(xfc->log, xfc->display, appWindow->gc);

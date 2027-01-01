@@ -1,4 +1,12 @@
-# RailPlus 3.35.1-rp3（X11 试验版）
+# RailPlus 3.35.1-rp4（X11 试验版）
+
+本工作树 `railplus/rp4` 使用 `build-rp4` 与 `releases/3.35.1-rp4`。在源码根目录运行 `railplus/build.sh` 和 `railplus/test.sh`。新入口 `~/application/freerdp-railplus/wecom-rp4` 链接到 `rp4/railplus/launcher/wecom-rp4`。旧连接结束后再运行，保留原有连接保护、终端认证及证书校验。回退时先断开新版，再启动 `wecom-rp3`。
+
+- `RAILPLUS_RESTORE=wecom` 配合 `RAILPLUS_TRAY=session` 增加独立的“企业微信（本地恢复）”SNI 项，借用远程主窗图标，优先选取有效大尺寸。Windows 的真实 NotifyIcon 仍按其自身生命周期处理，不延迟 Delete。本地项测试请先**最小化**再点击；窗口被销毁时会撤销该项，不能保证恢复关闭到远端托盘的企微，也不模拟消息闪烁、右键菜单或退出。未修改关闭按钮行为。
+- `RAILPLUS_IME=wecom` 与 `RAILPLUS_FOCUS=sync` 同时开启，在启用了合成器和 X Shape 输入区域的 X11 上，确认外部焦点后对当前配置匹配到的候选窗临时设置零透明度和空输入区域，回到会话恢复；跳过自定义输入区域。匹配限定为当前桌面的 45px 无标题单行弹窗，要求部分重叠且靠近唯一企微主窗下半部；其他缩放比例和独立聊天窗口仍需实测。日志观察 `RAILPLUS_IME masked candidate` 和 `restored candidate`。窗口保持 mapped 属预期。
+- 离线测试覆盖模拟的 X11 属性、D-Bus 和 RAIL 回调；不会启动 Windows 应用。真实桌面仍需手动验证。
+
+## 以下为 rp3 基线说明
 
 本工作树 `railplus/rp3` 的 `railplus/build.sh` 和 `railplus/test.sh` 使用独立的 `build-rp3` 与 `releases/3.35.1-rp3`。结束原连接后执行 `~/application/freerdp-railplus/wecom-rp3`，链接指向 `rp3/railplus/launcher/wecom-rp3`，原有入口均保留。
 

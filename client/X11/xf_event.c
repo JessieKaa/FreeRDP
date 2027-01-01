@@ -906,6 +906,7 @@ static void xf_railplus_focus_sync_confirm(xfContext* xfc)
 	}
 	if (focusScope == XF_FOCUS_SCOPE_SESSION)
 	{
+		xf_ime_external(xfc, FALSE);
 		if (xfc->railplusFocusGrab)
 		{
 			if (xf_railplus_focus_diag(xfc))
@@ -992,6 +993,8 @@ static void xf_railplus_focus_sync_confirm(xfContext* xfc)
 		return;
 	}
 
+	/* A confirmed external focus is sufficient, even if Windows ignores Activate. */
+	xf_ime_external(xfc, TRUE);
 	const Window target = xfc->railplusFocusSyncWindow;
 	if (target == None)
 	{
@@ -1049,7 +1052,8 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		xf_railplus_focus_log(xfc, "FocusIn id=%" PRIu32 " mode=%d detail=%d sync=%d grab=%d",
 		                      xf_railplus_focus_window_id(xfc, event->window), event->mode,
 		                      event->detail, sync ? 1 : 0, xfc->railplusFocusGrab ? 1 : 0);
-	xf_ime_reevaluate(xfc);
+	if (event->mode == NotifyNormal || event->mode == NotifyUngrab)
+		xf_ime_external(xfc, FALSE);
 	if (event->mode == NotifyUngrab)
 	{
 		if (xfc->railplusFocusGrab)
@@ -1157,7 +1161,8 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 			if (xf_railplus_focus_diag(xfc))
 				xf_railplus_focus_log(xfc, "Grab end mode=FocusOut/Ungrab");
 		}
-		xf_ime_reevaluate(xfc);
+		if (sync)
+			xf_railplus_focus_sync_request(xfc);
 		return TRUE;
 	}
 	if (sync && ((event->mode == NotifyGrab) || (event->mode == NotifyWhileGrabbed)))
@@ -1191,7 +1196,6 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 		}
 	}
 
-	xf_ime_reevaluate(xfc);
 	xfc->focused = FALSE;
 
 	if (event->mode == NotifyWhileGrabbed)
@@ -1489,9 +1493,15 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(event);
 
-	xf_ime_event_property(xfc, event);
-
 	const Window root = DefaultRootWindow(xfc->display);
+	if (event->window == root && xfc->remote_app && xfc->railplusImeEnabled &&
+	    xf_railplus_focus_sync(xfc))
+	{
+		if (xfc->railplusFocusNetActive == None)
+			xfc->railplusFocusNetActive = XInternAtom(xfc->display, "_NET_ACTIVE_WINDOW", True);
+		if (event->atom == xfc->railplusFocusNetActive)
+			xf_railplus_focus_sync_request(xfc);
+	}
 	if ((event->window == root) &&
 	    ((event->atom == xfc->NET_WORKAREA) || (event->atom == xfc->NET_CURRENT_DESKTOP)))
 	{

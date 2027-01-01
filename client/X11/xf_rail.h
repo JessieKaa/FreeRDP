@@ -50,15 +50,8 @@ typedef struct xf_rail_window_icons xfRailWindowIcons;
 typedef struct
 {
 	BOOL masked;
-	BOOL saved;
 	BOOL opacityPresent;
-	Atom opacityType;
-	int opacityFormat;
-	unsigned long opacityNitems;
-	BYTE* opacityData;
-	BOOL inputDefault;
-	XRectangle* inputRects;
-	size_t inputCount;
+	unsigned long opacity;
 } xfImeWindowState;
 
 struct xf_app_window

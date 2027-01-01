@@ -55,6 +55,8 @@ set(SRCS
     xf_input.c
     xf_input.h
     xf_debug.h
+    xf_ime.c
+    xf_ime.h
     xf_event.c
     xf_event.h
     xf_floatbar.c
@@ -205,6 +207,16 @@ if(NOT CLIENT_INTERFACE_SHARED)
   target_include_directories(railplus-test-tray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(railplus-test-tray PRIVATE ${PROJECT_NAME})
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(WITH_XEXT AND X11_Xext_FOUND)
+      add_executable(railplus-test-ime EXCLUDE_FROM_ALL ../../railplus/test_ime.c)
+      target_include_directories(railplus-test-ime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+      target_link_libraries(railplus-test-ime PRIVATE ${PROJECT_NAME})
+      target_compile_options(railplus-test-ime PRIVATE -fvisibility=default)
+      foreach(fn XGetSelectionOwner XGetTransientForHint XFlush XGetWindowProperty XChangeProperty
+                 XDeleteProperty XShapeGetRectangles XShapeCombineRectangles XShapeCombineMask)
+        target_link_options(railplus-test-ime PRIVATE -Wl,--wrap=${fn})
+      endforeach()
+    endif()
     add_executable(railplus-test-focus EXCLUDE_FROM_ALL ../../railplus/test_focus.c)
     target_include_directories(railplus-test-focus PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(railplus-test-focus PRIVATE ${PROJECT_NAME})

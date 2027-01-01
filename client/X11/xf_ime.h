@@ -1,40 +1,12 @@
-/**
- * FreeRDP: A Remote Desktop Protocol Implementation
- * X11 RAILPLUS IME candidate window masking
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FREERDP_CLIENT_X11_IME_H
 #define FREERDP_CLIENT_X11_IME_H
-
-#include <X11/Xlib.h>
-
 #include "xf_rail.h"
 
-BOOL xf_ime_enabled(xfContext* xfc);
 void xf_ime_reset(xfContext* xfc);
-
-/* Caller must hold the X11 lock. Acquires the railWindows lock internally. */
-void xf_ime_reevaluate(xfContext* xfc);
-
-/* Caller must hold the X11 and railWindows locks. */
+/* Event loop holds X11 lock; called on verified changes of focus scope. */
+void xf_ime_external(xfContext* xfc, BOOL external);
+/* Both X11 and railWindows locks held. */
 void xf_ime_reevaluate_locked(xfContext* xfc);
-
-/* Caller must hold the X11 lock. */
-void xf_ime_event_property(xfContext* xfc, const XPropertyEvent* event);
-
-void xf_ime_window_destroyed(xfContext* xfc, xfAppWindow* appWindow);
-void xf_ime_window_reset(xfAppWindow* appWindow);
-
-#endif /* FREERDP_CLIENT_X11_IME_H */
+void xf_ime_restore(xfContext* xfc, xfAppWindow* window);
+#endif

@@ -4,7 +4,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
 build="$root/build-rp4"
-cmake --build "$build" --parallel "${JOBS:-8}" --target railplus-test-icons railplus-test-tray railplus-test-focus
+cmake --build "$build" --parallel "${JOBS:-8}" --target railplus-test-icons railplus-test-tray railplus-test-focus railplus-test-ime
+"$build/client/X11/railplus-test-ime"
 RAILPLUS_FOCUS=sync "$build/client/X11/railplus-test-focus"
 "$build/client/X11/railplus-test-icons"
 G_DEBUG=fatal-warnings dbus-run-session -- /usr/bin/python3 "$here/test_sni.py" "$build/client/X11/railplus-test-tray"
