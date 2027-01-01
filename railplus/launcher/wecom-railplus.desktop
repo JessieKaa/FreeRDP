@@ -4,6 +4,6 @@ Name=企业微信 (RailPlus)
 Comment=企业微信 RailPlus 日常启动器
 Exec=/bin/bash -c "exec ~/.local/bin/wecom-railplus.sh"
 Icon=AF03_WXWork.0
-Terminal=true
+Terminal=false
 StartupWMClass=wxwork
 Categories=Network;InstantMessaging;

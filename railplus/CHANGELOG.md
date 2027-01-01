@@ -5,7 +5,7 @@
 - 基于 rp7 `98b13d6`，新增独立入口、安装目录与数字日志；rp7 可直接回退。
 - 专用入口默认合并事件尾部 XSync，保留绘制和窗口管理同步点。增加同步和客户端绘制耗时统计。
 - 可选 GFX 隐藏辅助窗缓冲回收和同窗脏矩形合并，诊断入口默认关闭；详见 [开关与指标](README.md)。
-- 新增独立日常入口 `railplus/launcher/wecom-railplus.sh` 和 `railplus/launcher/wecom-railplus.desktop`，安装到 `~/.local/bin/wecom-railplus.sh` 与 `~/.local/share/applications/wecom-railplus.desktop`。桌面入口使用 `Terminal=true` 交互，保留 `RAILPLUS_DOMAIN`/`RAILPLUS_PASSWORD` 凭据环境变量，未提供时由 FreeRDP 交互提示；默认 `batch=1`、`lazy=0`、`merge=1`、`perf=0`。原 `wecom-rp8` 诊断入口默认不变（`batch=1`、`lazy=0`、`merge=0`、`perf=1`）。
+- 新增独立日常入口 `railplus/launcher/wecom-railplus.sh` 和 `railplus/launcher/wecom-railplus.desktop`，安装到 `~/.local/bin/wecom-railplus.sh` 与 `~/.local/share/applications/wecom-railplus.desktop`。桌面入口改为 `Terminal=false`；日常入口强制 `RAILPLUS_PERF=0`，其余默认 `batch=1`、`lazy=0`、`merge=1` 并可由环境变量覆盖。首次启动用图形对话框输入 Windows 域（可留空）和密码，以明文保存为本机私有脚本 `~/.config/freerdp-railplus/wecom-login.sh`（目录 0700、文件 0600），后续自动登录；`~/.local/bin/wecom-railplus.sh --configure` 重新配置凭据。证书仍需先用 `wecom-rp8` 终端交互核验；日常入口沿用连接互斥和证书校验。原 `wecom-rp8` 诊断入口默认不变（`batch=1`、`lazy=0`、`merge=0`、`perf=1`）。
 - 实测 rp7/rp8 活跃单位事件同步约减少 6.6%（非受控测量）；`lazy` 首 140 秒回收/延迟均为 0，原因未确定；`merge` 90 秒内 `dirty_in` 2346 降至 `dirty_out` 1531，减少 34.74%，403 个批次最大耗时 4.833 ms，慢绘制为 0。该结果不是 FPS 提升，`merge` 视觉效果未确认。默认配置用户反馈比较流畅，但不等同于单独验证 `merge`。
 - 离线连续 1000 个 NoExpose 事件的显式同步由 1000 次降至 32 次。真实事件分批、交互延迟及内存收益需单独实测。
 - 已知限制：上述实测为非受控观测，`lazy` 首 140 秒回收/延迟为 0 的原因未确定，`merge` 视觉正确性未确认，不能据此宣称 FPS 或端到端延迟提升；详见 [rp8 说明](README.md#已知限制与验证状态)。

@@ -11,11 +11,11 @@
 - `lazy` 首 140 秒回收/延迟均为 0，原因尚未确定。
 - `merge` 90 秒内 `dirty_in` 2346 降至 `dirty_out` 1531，减少 34.74%；403 个批次最大耗时 4.833 ms，慢绘制为 0。该结果不是 FPS 提升，也不等同于端到端延迟改善。
 - 默认配置用户反馈比较流畅；`merge` 的视觉效果尚未确认。
-- 新增日常入口，独立于旧版入口；默认 `batch=1`、`lazy=0`、`merge=1`、`perf=0`。原 `wecom-rp8` 诊断入口默认保持不变（`batch=1`、`lazy=0`、`merge=0`、`perf=1`）。
+- 新增日常入口，独立于旧版入口；默认 `batch=1`、`lazy=0`、`merge=1`，并强制 `perf=0`。原 `wecom-rp8` 诊断入口默认保持不变（`batch=1`、`lazy=0`、`merge=0`、`perf=1`）。
 
 ## 日常入口
 
-日常脚本安装为 `~/.local/bin/wecom-railplus.sh`，桌面入口安装为 `~/.local/share/applications/wecom-railplus.desktop`。在应用菜单搜索“企业微信 (RailPlus)”或双击桌面同名图标。`Terminal=true` 用于交互登录和证书核验，运行期间请保留终端。桌面通常不继承在另一个终端临时导出的变量。脚本不接受额外参数。
+日常脚本安装为 `~/.local/bin/wecom-railplus.sh`，桌面入口安装为 `~/.local/share/applications/wecom-railplus.desktop`。在应用菜单搜索“企业微信 (RailPlus)”或双击桌面同名图标。桌面入口为 `Terminal=false`，不打开终端；桌面通常不继承在另一个终端临时导出的变量。脚本除 `--configure` 外不接受额外参数。
 
 在已配置 `wecom-rp8` 的机器上，从源码根目录安装或更新这两个文件：
 
@@ -31,9 +31,17 @@ install -m755 railplus/launcher/wecom-railplus.desktop "$(xdg-user-dir DESKTOP)/
 ~/.local/bin/wecom-railplus.sh
 ```
 
-脚本默认设置 `RAILPLUS_BATCH_SYNC=1`、`RAILPLUS_LAZY_PIXMAP=0`、`RAILPLUS_MERGE_DIRTY=1`、`RAILPLUS_PERF=0`。如果环境变量已设置则沿用；四项只接受 `0` 或 `1`，其他值在启动前报错。脚本保留 `RAILPLUS_DOMAIN` 和 `RAILPLUS_PASSWORD` 环境变量并交给 rp8 现有安全凭据机制；有凭据时沿用，未提供时由 FreeRDP 在终端交互提示。不要将明文密码写入命令历史、配置文件或仓库，凭据用法见[启动器说明](launcher/README.md#wecom-rp8)。
+脚本强制 `RAILPLUS_PERF=0`（不看外部环境变量），默认设置 `RAILPLUS_BATCH_SYNC=1`、`RAILPLUS_LAZY_PIXMAP=0`、`RAILPLUS_MERGE_DIRTY=1`，这三项在环境变量已设置时沿用且只接受 `0` 或 `1`，其他值在启动前报错。
 
-脚本复用 `~/application/freerdp-railplus/wecom-rp8` 的连接互斥和证书校验。同一 Windows 单用户会话一次只启动一个入口；正常断开旧连接后再启动。回退时正常退出并运行 `~/application/freerdp-railplus/wecom-rp7`。
+首次启动时由图形对话框输入 Windows 域（本地账户留空）和密码，保存为本机私有脚本 `~/.config/freerdp-railplus/wecom-login.sh`（所在目录 `0700`、脚本 `0600`），密码以明文保存，此后启动自动登录，不再询问。需要修改凭据时运行：
+
+```sh
+~/.local/bin/wecom-railplus.sh --configure
+```
+
+明文脚本只供本机自动登录使用：不要放入版本仓库、云同步或备份共享，不要贴到日志或工单，不要写入命令历史；不需要自动登录或怀疑泄露时删除该文件即可回到首次输入流程。
+
+日常脚本不经终端，无法交互确认证书，因此证书仍需先用 `wecom-rp8` 在终端交互核验。脚本复用 `~/application/freerdp-railplus/wecom-rp8` 的连接互斥和证书校验。同一 Windows 单用户会话一次只启动一个入口；正常断开旧连接后再启动。回退时正常退出并运行 `~/application/freerdp-railplus/wecom-rp7`。
 
 ## rp8 专用诊断入口
 
@@ -75,7 +83,7 @@ install -m755 railplus/launcher/wecom-railplus.desktop "$(xdg-user-dir DESKTOP)/
 - 上述实测为非受控观测，不能替代控制变量基准；`merge` 的矩形数量与绘制耗时下降不等于 FPS 或端到端延迟提升，其视觉正确性仍需逐场景确认。
 - `lazy` 首 140 秒回收/延迟均为 0，尚未确定原因；暂不能据此判断其内存或性能收益。启用后如遇黑窗、残影或候选窗异常，应断开后关闭。
 - `wecom-rp8` 的离线测试覆盖开关、日志、凭据管道和环境清理；不会建立真实 RDP 连接。真实桌面上的事件分批、交互延迟、视觉效果及内存收益仍需单独实测。
-- 凭据环境变量会被该 shell 启动的其他程序继承。请使用专用终端，不要把明文密码写入历史、配置或仓库；运行日志只应分享汇总行。
+- 凭据环境变量会被该 shell 启动的其他程序继承。请使用专用终端，不要把明文密码写入命令历史或仓库（日常入口的私有脚本见上节）；运行日志只应分享汇总行。日常入口的自动登录脚本 `~/.config/freerdp-railplus/wecom-login.sh` 以明文保存密码（目录 0700、文件 0600），需限制可访问账户并避免随备份或云同步扩散。
 
 ## 以下为 rp6 基线说明
 
