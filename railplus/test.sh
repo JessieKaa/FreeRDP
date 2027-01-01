@@ -1,0 +1,10 @@
+#!/bin/bash
+# All clients and the mock watcher use synthetic data. No RDP endpoint is opened.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=${RAILPLUS_ROOT:-$HOME/application/freerdp-railplus}
+build="$root/build"
+cmake --build "$build" --parallel "${JOBS:-8}" --target railplus-test-icons railplus-test-tray
+"$build/client/X11/railplus-test-icons"
+G_DEBUG=fatal-warnings dbus-run-session -- /usr/bin/python3 "$here/test_sni.py" "$build/client/X11/railplus-test-tray"
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s "$here/launcher/tests"

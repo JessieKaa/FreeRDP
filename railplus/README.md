@@ -1,0 +1,26 @@
+# RailPlus 3.35.1-rp1（X11 试验版）
+
+基线：FreeRDP 3.35.1 `99feb58123c83346e5135378928383dd556ade0b`。本地集成分支 `railplus/src`。子任务分支 `railplus/{sni,tray,icons,profiles,focus,shadow}` 留作审查，运行和维护以集成分支为准。
+
+## 构建和测试
+
+在源码根目录运行 `railplus/build.sh`、`railplus/test.sh`。默认构建目录 `~/application/freerdp-railplus/build`，安装目录 `~/application/freerdp-railplus/releases/3.35.1-rp1`，不需要 sudo。再次构建会更新同一私有版本，先退出定制客户端。此构建关闭 USB 重定向、打印、PCSC、FFmpeg、H.264、SDL 和 Wayland。X11 客户端需要 GIO；隔离测试需要 dbus-run-session 和系统 Python 的 gi/Gio。不要在系统会话总线直接运行测试客户端。
+
+首次部署，在 `~/application/freerdp-railplus` 下创建相对符号链接 `current -> releases/3.35.1-rp1`、`launch -> src/railplus/launcher/railplus_launch.py`。本机已创建。`ldd current/bin/xfreerdp3` 中 libfreerdp、libfreerdp-client 和 libwinpr 都应来自私有前缀。保持系统客户端、Remmina、旧桌面入口与辅助脚本不变。
+
+## 手工验收（先由用户结束旧 RDP 连接）
+
+同一 Windows 单用户会话的另一次登录可能接管现有连接。不要绕过启动器的连接保护。`--dry-run` 也做保护检查，退出 3 表示已有连接。新客户端不启动旧 Python 修复器；测试期间不要同时启动旧入口。用终端交互输入 Windows 用户名和密码；核对证书指纹，身份不确定时取消。不要复制原启动行或分享整份日志。
+
+```sh
+cd ~/application/freerdp-railplus
+./launch --dry-run wecom
+RAILPLUS_TRAY=diagnostic RAILPLUS_FOCUS=diagnostic ./launch wecom
+```
+
+1. 先在诊断模式观察 `tray:` 事件。手动显示、关闭主窗、接收测试消息和正常退出，核对匿名 item、版本、字段掩码、尺寸与操作时序。诊断模式不展示图标。图标事件不一定属于企微，未收到时不要以窗口图标代替。只记录脱敏事件。
+2. 结束上一次连接后，明确允许展示此会话全部通知图标时，运行 `RAILPLUS_TRAY=session ./launch wecom`。关闭企微主窗，检查图标是否保留，单击是否恢复同一实例。当前只回传左键按下/抬起。核对真实图标、消息更新、退出清理和重连。没有应用白名单、右键菜单、双击、消息通知或共享会话启动功能。`RAILPLUS_TRAY` 默认 off。
+3. 单独用 `RAILPLUS_SHADOW=wecom ./launch wecom` 验证 18px 辅助窗规则，检查移动、缩放、最小化、菜单和输入法。默认关闭。候选框诊断检查 `RAILPLUS_FOCUS` 日志中 FocusIn/Out、Activate、Show、Map/Unmap、ZOrder，覆盖选词、慢速输入、Alt+Tab 离开及返回。尚未改变失焦行为，也未定位黑窗根因。
+4. `_NET_WM_ICON` 原生去重始终启用。长测只读取属性长度，避免完整导出图标；仅有 16 和 32 两种尺寸时预期 5136 字节。检查 Xorg、剪贴板、音频、麦克风与菜单。离线测试不能代替上述真实环境验收。
+
+回退：正常退出定制版后使用原有桌面入口。启动配置详见 [launcher/README.md](launcher/README.md)。

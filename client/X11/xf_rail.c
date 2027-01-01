@@ -47,8 +47,6 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 /* RAILPLUS_FOCUS=diagnostic: opt-in anonymous focus diagnostics, purely observational. */
 BOOL xf_railplus_focus_diag(xfContext* xfc)
@@ -1028,6 +1026,10 @@ static BOOL convert_rail_icon(const ICON_INFO* iconInfo, xfRailIcon* railIcon)
 	WINPR_ASSERT(iconInfo);
 	WINPR_ASSERT(railIcon);
 
+	const UINT64 area = (UINT64)iconInfo->width * iconInfo->height;
+	if (!area || area > (XF_RAIL_WINDOW_ICON_MAX_BYTES / sizeof(UINT32)) - 2)
+		return FALSE;
+
 	BYTE* nextPixel = nullptr;
 	long* pixels = nullptr;
 	BYTE* argbPixels = calloc(1ull * iconInfo->width * iconInfo->height, 4);
@@ -1081,18 +1083,16 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 
 	if (!icon->data || (icon->length < 2))
 	{
-		WLog_Print(xfc->log, WLOG_WARN, "invalid icon for window %08" PRIX64,
-		           railWindow->windowId);
-		return FALSE;
+		WLog_Print(xfc->log, WLOG_WARN, "Skipping empty window icon");
+		return TRUE;
 	}
 
 	int changed = 0;
 	if (!xf_rail_window_icons_update(&railWindow->windowIcons, icon->data,
 	                                 (size_t)icon->length, &changed))
 	{
-		WLog_Print(xfc->log, WLOG_WARN, "failed to update icon for window %08" PRIX64,
-		           railWindow->windowId);
-		return FALSE;
+		WLog_Print(xfc->log, WLOG_WARN, "Skipping invalid or oversized window icon");
+		return TRUE;
 	}
 	if (!changed)
 		return TRUE;
@@ -1101,9 +1101,8 @@ static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
 	size_t nelements = 0;
 	if (!xf_rail_window_icons_serialize(railWindow->windowIcons, &property, &nelements))
 	{
-		WLog_Print(xfc->log, WLOG_WARN, "failed to serialize icons for window %08" PRIX64,
-		           railWindow->windowId);
-		return FALSE;
+		WLog_Print(xfc->log, WLOG_WARN, "Unable to serialize window icons");
+		return TRUE;
 	}
 
 	LogDynAndXChangeProperty(xfc->log, xfc->display, railWindow->handle, xfc->NET_WM_ICON,
@@ -1118,7 +1117,7 @@ WINPR_ATTR_NODISCARD
 static BOOL xf_rail_window_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
                                 const WINDOW_ICON_ORDER* windowIcon)
 {
-	BOOL rc = FALSE;
+	BOOL rc = TRUE;
 	xfContext* xfc = (xfContext*)context;
 	xfAppWindow* railWindow = xf_rail_get_window(xfc, orderInfo->windowId, FALSE, FALSE);
 
@@ -1138,8 +1137,10 @@ static BOOL xf_rail_window_icon(rdpContext* context, const WINDOW_ORDER_INFO* or
 	}
 	else if (!convert_rail_icon(windowIcon->iconInfo, icon))
 	{
-		WLog_Print(xfc->log, WLOG_WARN, "failed to convert icon for window %08X",
-		           orderInfo->windowId);
+		WLog_Print(xfc->log, WLOG_WARN, "Skipping undecodable window icon");
+		free(icon->data);
+		icon->data = nullptr;
+		icon->length = 0;
 	}
 	else
 		rc = xf_rail_set_window_icon(xfc, railWindow, icon);
@@ -1151,7 +1152,7 @@ WINPR_ATTR_NODISCARD
 static BOOL xf_rail_window_cached_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
                                        const WINDOW_CACHED_ICON_ORDER* windowCachedIcon)
 {
-	BOOL rc = FALSE;
+	BOOL rc = TRUE;
 	xfContext* xfc = (xfContext*)context;
 	WINPR_ASSERT(orderInfo);
 
@@ -1188,6 +1189,7 @@ struct xf_tray_entry
 {
 	UINT32 notifyIconId;
 	UINT32 ownerWindowId;
+	UINT32 version;
 	UINT64 key;
 	BOOL visible;
 	BOOL hasIcon;
@@ -1475,6 +1477,10 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 		created = TRUE;
 	}
 
+	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_VERSION)
+		entry->version = notifyIconState->version;
+	const UINT64 alias = entry->key;
+	const UINT32 version = entry->version;
 	BOOL stateChanged = FALSE;
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_STATE)
 	{
@@ -1519,7 +1525,10 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 	}
 
 	BOOL iconChanged = FALSE;
-	if (haveIcon)
+	if (haveIcon && entry->argb && entry->width == width && entry->height == height &&
+	    memcmp(entry->argb, argb, (size_t)width * height * sizeof(UINT32)) == 0)
+		free(argb);
+	else if (haveIcon)
 	{
 		free(entry->argb);
 		entry->argb = argb;
@@ -1566,11 +1575,13 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 		}
 	}
 
-	WLog_Print(xfc->log, WLOG_INFO,
-	           "tray: notify icon %s fields=0x%08" PRIx32 " visible=%d icon=%s%s%ux%u active=%u",
-	           (create || created) ? "create" : "update", orderInfo->fieldFlags, visible,
-	           hasIcon ? "yes " : "no ", sniUpdated ? "sni " : "", entryWidth, entryHeight,
-	           (unsigned)active);
+	if (tray->mode == XF_TRAY_MODE_DIAGNOSTIC || created)
+		WLog_Print(xfc->log, WLOG_INFO,
+		           "tray: %s item=%" PRIu64 " version=%" PRIu32 " fields=0x%08" PRIx32
+		           " visible=%d icon=%s%s%ux%u active=%u",
+		           (create || created) ? "create" : "update", alias, version, orderInfo->fieldFlags,
+		           visible, hasIcon ? "yes " : "no ", sniUpdated ? "sni " : "", entryWidth,
+		           entryHeight, (unsigned)active);
 	return TRUE;
 }
 
@@ -1584,16 +1595,16 @@ static BOOL xf_tray_handle_delete(xfContext* xfc, const WINDOW_ORDER_INFO* order
 		return TRUE;
 
 	EnterCriticalSection(&tray->lock);
-	BOOL removed = FALSE;
+	UINT64 removed = 0;
 	for (size_t i = 0; i < tray->count; i++)
 	{
 		const struct xf_tray_entry* entry = &tray->entries[i];
 		if ((entry->ownerWindowId == orderInfo->windowId) &&
 		    (entry->notifyIconId == orderInfo->notifyIconId))
 		{
+			removed = entry->key;
 			xf_tray_remove_at_locked(tray, i);
 			tray->deleted++;
-			removed = TRUE;
 			break;
 		}
 	}
@@ -1602,7 +1613,8 @@ static BOOL xf_tray_handle_delete(xfContext* xfc, const WINDOW_ORDER_INFO* order
 
 	if (removed)
 	{
-		WLog_Print(xfc->log, WLOG_INFO, "tray: notify icon delete active=%u", (unsigned)active);
+		WLog_Print(xfc->log, WLOG_INFO, "tray: delete item=%" PRIu64 " active=%u", removed,
+		           (unsigned)active);
 	}
 	else
 	{
@@ -1727,7 +1739,7 @@ void xf_tray_dispatch(xfContext* xfc)
 		{
 			tray->clicks++;
 			struct xf_tray_entry* entry = xf_tray_find_key_locked(tray, key);
-			if (entry)
+			if (entry && entry->visible && entry->hasIcon)
 			{
 				found = TRUE;
 				ownerWindowId = entry->ownerWindowId;
