@@ -45,6 +45,7 @@ struct xf_localmove
 	int direction;
 };
 typedef struct xf_localmove xfLocalMove;
+typedef struct xf_rail_window_icons xfRailWindowIcons;
 
 struct xf_app_window
 {
@@ -118,6 +119,7 @@ struct xf_app_window
 	BOOL surfaceStale;
 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
 	UINT64 lastWndSizeUpdate;
+	xfRailWindowIcons* windowIcons;
 
 	Pixmap pixmap;
 	UINT32 pixmapWidth;

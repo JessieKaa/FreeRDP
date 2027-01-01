@@ -53,6 +53,7 @@
 
 #include "xf_gfx.h"
 #include "xf_rail.h"
+#include "xf_rail_window_icons.h"
 #include "xf_input.h"
 #include "xf_keyboard.h"
 #include "xf_utils.h"
@@ -1585,6 +1586,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 	free(appWindow->title);
 	free(appWindow->windowRects);
 	free(appWindow->visibilityRects);
+	xf_rail_window_icons_free(appWindow->windowIcons);
 	free(appWindow);
 }
 

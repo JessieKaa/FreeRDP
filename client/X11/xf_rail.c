@@ -34,6 +34,7 @@
 
 #include "xf_window.h"
 #include "xf_rail.h"
+#include "xf_rail_window_icons.h"
 #include "xf_utils.h"
 
 #include <freerdp/log.h>
@@ -1021,15 +1022,46 @@ error:
 	return FALSE;
 }
 
-static void xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow, xfRailIcon* icon,
-                                    BOOL replace)
+static BOOL xf_rail_set_window_icon(xfContext* xfc, xfAppWindow* railWindow,
+                                   const xfRailIcon* icon)
 {
 	WINPR_ASSERT(xfc);
+	WINPR_ASSERT(railWindow);
+	WINPR_ASSERT(icon);
+
+	if (!icon->data || (icon->length < 2))
+	{
+		WLog_Print(xfc->log, WLOG_WARN, "invalid icon for window %08" PRIX64,
+		           railWindow->windowId);
+		return FALSE;
+	}
+
+	int changed = 0;
+	if (!xf_rail_window_icons_update(&railWindow->windowIcons, icon->data,
+	                                 (size_t)icon->length, &changed))
+	{
+		WLog_Print(xfc->log, WLOG_WARN, "failed to update icon for window %08" PRIX64,
+		           railWindow->windowId);
+		return FALSE;
+	}
+	if (!changed)
+		return TRUE;
+
+	unsigned long* property = nullptr;
+	size_t nelements = 0;
+	if (!xf_rail_window_icons_serialize(railWindow->windowIcons, &property, &nelements))
+	{
+		WLog_Print(xfc->log, WLOG_WARN, "failed to serialize icons for window %08" PRIX64,
+		           railWindow->windowId);
+		return FALSE;
+	}
 
 	LogDynAndXChangeProperty(xfc->log, xfc->display, railWindow->handle, xfc->NET_WM_ICON,
-	                         XA_CARDINAL, 32, replace ? PropModeReplace : PropModeAppend,
-	                         (unsigned char*)icon->data, icon->length);
+	                         XA_CARDINAL, 32, PropModeReplace, (const unsigned char*)property,
+	                         WINPR_ASSERTING_INT_CAST(int, nelements));
+	free(property);
 	LogDynAndXFlush(xfc->log, xfc->display);
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1038,7 +1070,6 @@ static BOOL xf_rail_window_icon(rdpContext* context, const WINDOW_ORDER_INFO* or
 {
 	BOOL rc = FALSE;
 	xfContext* xfc = (xfContext*)context;
-	BOOL replaceIcon = 0;
 	xfAppWindow* railWindow = xf_rail_get_window(xfc, orderInfo->windowId, FALSE, FALSE);
 
 	if (!railWindow)
@@ -1061,11 +1092,7 @@ static BOOL xf_rail_window_icon(rdpContext* context, const WINDOW_ORDER_INFO* or
 		           orderInfo->windowId);
 	}
 	else
-	{
-		replaceIcon = !!(orderInfo->fieldFlags & WINDOW_ORDER_STATE_NEW);
-		xf_rail_set_window_icon(xfc, railWindow, icon, replaceIcon);
-		rc = TRUE;
-	}
+		rc = xf_rail_set_window_icon(xfc, railWindow, icon);
 	xf_rail_return_window(railWindow, FALSE, FALSE);
 	return rc;
 }
@@ -1078,7 +1105,6 @@ static BOOL xf_rail_window_cached_icon(rdpContext* context, const WINDOW_ORDER_I
 	xfContext* xfc = (xfContext*)context;
 	WINPR_ASSERT(orderInfo);
 
-	BOOL replaceIcon = 0;
 	xfAppWindow* railWindow = xf_rail_get_window(xfc, orderInfo->windowId, FALSE, FALSE);
 
 	if (!railWindow)
@@ -1096,11 +1122,7 @@ static BOOL xf_rail_window_cached_icon(rdpContext* context, const WINDOW_ORDER_I
 		           windowCachedIcon->cachedIcon.cacheId, windowCachedIcon->cachedIcon.cacheEntry);
 	}
 	else
-	{
-		replaceIcon = !!(orderInfo->fieldFlags & WINDOW_ORDER_STATE_NEW);
-		xf_rail_set_window_icon(xfc, railWindow, icon, replaceIcon);
-		rc = TRUE;
-	}
+		rc = xf_rail_set_window_icon(xfc, railWindow, icon);
 	xf_rail_return_window(railWindow, FALSE, FALSE);
 	return rc;
 }
