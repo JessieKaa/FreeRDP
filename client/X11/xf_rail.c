@@ -1205,12 +1205,38 @@ enum xf_tray_mode
 	XF_TRAY_MODE_SESSION
 };
 
+#define XF_TRAY_MAX_ICONS 64u
+#define XF_TRAY_MAX_ICON_DIM 256u
+#define XF_TRAY_MAX_PAIR_ALIASES 128u
+#define XF_TRAY_MAX_OWNER_ALIASES 128u
+
+struct xf_tray_pair_alias
+{
+	UINT32 ownerWindowId;
+	UINT32 notifyIconId;
+	UINT32 alias;
+	UINT64 lastUsed;
+	BOOL used;
+};
+
+struct xf_tray_owner_alias
+{
+	UINT32 ownerWindowId;
+	UINT32 alias;
+	UINT64 lastUsed;
+	BOOL used;
+};
+
 struct xf_tray_entry
 {
 	UINT32 notifyIconId;
 	UINT32 ownerWindowId;
 	UINT32 version;
+	UINT32 pairAlias;
+	UINT32 ownerAlias;
 	UINT64 key;
+	UINT64 createdAtMs;
+	BOOL versionExplicit;
 	BOOL visible;
 	BOOL hasIcon;
 	UINT32 width;
@@ -1228,6 +1254,11 @@ struct xf_tray
 	size_t count;
 	size_t capacity;
 	UINT64 nextKey;
+	UINT32 nextPairAlias;
+	UINT32 nextOwnerAlias;
+	UINT64 aliasTick;
+	struct xf_tray_pair_alias pairs[XF_TRAY_MAX_PAIR_ALIASES];
+	struct xf_tray_owner_alias owners[XF_TRAY_MAX_OWNER_ALIASES];
 	UINT64 created;
 	UINT64 updated;
 	UINT64 deleted;
@@ -1236,9 +1267,6 @@ struct xf_tray
 	UINT64 clicks;
 	UINT64 clickSendFailures;
 };
-
-#define XF_TRAY_MAX_ICONS 64u
-#define XF_TRAY_MAX_ICON_DIM 256u
 
 WINPR_ATTR_NODISCARD
 static struct xf_tray_entry* xf_tray_find_locked(struct xf_tray* tray, UINT32 ownerWindowId,
@@ -1262,6 +1290,115 @@ static struct xf_tray_entry* xf_tray_find_key_locked(struct xf_tray* tray, UINT6
 			return &tray->entries[i];
 	}
 	return NULL;
+}
+
+static BOOL xf_tray_pair_alias_active_locked(const struct xf_tray* tray, UINT32 ownerWindowId,
+                                            UINT32 notifyIconId)
+{
+	for (size_t i = 0; i < tray->count; i++)
+	{
+		const struct xf_tray_entry* entry = &tray->entries[i];
+		if ((entry->ownerWindowId == ownerWindowId) && (entry->notifyIconId == notifyIconId))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static BOOL xf_tray_owner_alias_active_locked(const struct xf_tray* tray, UINT32 ownerWindowId)
+{
+	for (size_t i = 0; i < tray->count; i++)
+	{
+		if (tray->entries[i].ownerWindowId == ownerWindowId)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+WINPR_ATTR_NODISCARD
+static UINT32 xf_tray_pair_alias_locked(struct xf_tray* tray, UINT32 ownerWindowId,
+                                        UINT32 notifyIconId)
+{
+	const UINT64 tick = ++tray->aliasTick;
+	size_t freeIndex = XF_TRAY_MAX_PAIR_ALIASES;
+	size_t victim = 0;
+	UINT64 oldest = UINT64_MAX;
+
+	for (size_t i = 0; i < XF_TRAY_MAX_PAIR_ALIASES; i++)
+	{
+		struct xf_tray_pair_alias* alias = &tray->pairs[i];
+		if (alias->used && (alias->ownerWindowId == ownerWindowId) &&
+		    (alias->notifyIconId == notifyIconId))
+		{
+			alias->lastUsed = tick;
+			return alias->alias;
+		}
+		if (!alias->used)
+		{
+			if (freeIndex == XF_TRAY_MAX_PAIR_ALIASES)
+				freeIndex = i;
+			continue;
+		}
+		if (!xf_tray_pair_alias_active_locked(tray, alias->ownerWindowId, alias->notifyIconId) &&
+		    (alias->lastUsed < oldest))
+		{
+			oldest = alias->lastUsed;
+			victim = i;
+		}
+	}
+
+	const size_t index = (freeIndex < XF_TRAY_MAX_PAIR_ALIASES) ? freeIndex : victim;
+	struct xf_tray_pair_alias* slot = &tray->pairs[index];
+	UINT32 value = tray->nextPairAlias++;
+	if (value == 0)
+		value = tray->nextPairAlias++;
+	slot->used = TRUE;
+	slot->ownerWindowId = ownerWindowId;
+	slot->notifyIconId = notifyIconId;
+	slot->alias = value;
+	slot->lastUsed = tick;
+	return value;
+}
+
+WINPR_ATTR_NODISCARD
+static UINT32 xf_tray_owner_alias_locked(struct xf_tray* tray, UINT32 ownerWindowId)
+{
+	const UINT64 tick = ++tray->aliasTick;
+	size_t freeIndex = XF_TRAY_MAX_OWNER_ALIASES;
+	size_t victim = 0;
+	UINT64 oldest = UINT64_MAX;
+
+	for (size_t i = 0; i < XF_TRAY_MAX_OWNER_ALIASES; i++)
+	{
+		struct xf_tray_owner_alias* alias = &tray->owners[i];
+		if (alias->used && (alias->ownerWindowId == ownerWindowId))
+		{
+			alias->lastUsed = tick;
+			return alias->alias;
+		}
+		if (!alias->used)
+		{
+			if (freeIndex == XF_TRAY_MAX_OWNER_ALIASES)
+				freeIndex = i;
+			continue;
+		}
+		if (!xf_tray_owner_alias_active_locked(tray, alias->ownerWindowId) &&
+		    (alias->lastUsed < oldest))
+		{
+			oldest = alias->lastUsed;
+			victim = i;
+		}
+	}
+
+	const size_t index = (freeIndex < XF_TRAY_MAX_OWNER_ALIASES) ? freeIndex : victim;
+	struct xf_tray_owner_alias* slot = &tray->owners[index];
+	UINT32 value = tray->nextOwnerAlias++;
+	if (value == 0)
+		value = tray->nextOwnerAlias++;
+	slot->used = TRUE;
+	slot->ownerWindowId = ownerWindowId;
+	slot->alias = value;
+	slot->lastUsed = tick;
+	return value;
 }
 
 static struct xf_tray_entry* xf_tray_add_locked(struct xf_tray* tray, UINT32 notifyIconId,
@@ -1292,6 +1429,8 @@ static struct xf_tray_entry* xf_tray_add_locked(struct xf_tray* tray, UINT32 not
 	memset(entry, 0, sizeof(*entry));
 	entry->notifyIconId = notifyIconId;
 	entry->ownerWindowId = ownerWindowId;
+	entry->pairAlias = xf_tray_pair_alias_locked(tray, ownerWindowId, notifyIconId);
+	entry->ownerAlias = xf_tray_owner_alias_locked(tray, ownerWindowId);
 	entry->key = tray->nextKey++;
 	entry->visible = TRUE;
 	return entry;
@@ -1467,6 +1606,25 @@ static UINT32* xf_tray_lookup_cached(xfContext* xfc, const CACHED_ICON_INFO* cac
 	return xf_tray_icon_from_cache(slot, width, height);
 }
 
+static void xf_tray_owner_diag(xfContext* xfc, UINT32 ownerWindowId, BOOL* known,
+                               UINT32* focusAlias)
+{
+	if (!known || !focusAlias)
+		return;
+	*known = FALSE;
+	*focusAlias = 0;
+	if (!xfc || !xfc->railWindows)
+		return;
+
+	/* Called after the tray lock is dropped. Same lock order as RAIL window updates. */
+	xfAppWindow* window = xf_rail_get_window(xfc, ownerWindowId, FALSE, FALSE);
+	if (!window)
+		return;
+	*known = TRUE;
+	*focusAlias = xf_railplus_focus_app_id(xfc, window);
+	xf_rail_return_window(window, FALSE, FALSE);
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderInfo,
                                  const NOTIFY_ICON_STATE_ORDER* notifyIconState, BOOL create)
@@ -1478,6 +1636,7 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 		return TRUE;
 
 	EnterCriticalSection(&tray->lock);
+	const UINT64 nowMs = winpr_GetTickCount64NS() / 1000000ULL;
 
 	BOOL created = FALSE;
 	struct xf_tray_entry* entry =
@@ -1494,13 +1653,20 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 			           (unsigned)active);
 			return TRUE;
 		}
+		entry->createdAtMs = nowMs;
 		created = TRUE;
 	}
 
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_VERSION)
+	{
 		entry->version = notifyIconState->version;
+		entry->versionExplicit = TRUE;
+	}
 	const UINT64 alias = entry->key;
+	const UINT32 pairAlias = entry->pairAlias;
+	const UINT32 ownerAlias = entry->ownerAlias;
 	const UINT32 version = entry->version;
+	const BOOL versionExplicit = entry->versionExplicit;
 	BOOL stateChanged = FALSE;
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_STATE)
 	{
@@ -1518,8 +1684,11 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 	UINT32 height = 0;
 	BOOL haveIcon = FALSE;
 	BOOL decodeFailed = FALSE;
+	BOOL cacheHit = FALSE;
+	const char* iconSource = "none";
 	if (orderInfo->fieldFlags & WINDOW_ORDER_ICON)
 	{
+		iconSource = "raw";
 		argb = xf_tray_decode_icon(&notifyIconState->icon, &width, &height);
 		if (!argb)
 		{
@@ -1534,6 +1703,7 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 	}
 	else if (orderInfo->fieldFlags & WINDOW_ORDER_CACHED_ICON)
 	{
+		iconSource = "cached";
 		argb = xf_tray_lookup_cached(xfc, &notifyIconState->cachedIcon, &width, &height);
 		if (!argb)
 		{
@@ -1541,7 +1711,10 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 			tray->decodeFailures++;
 		}
 		else
+		{
 			haveIcon = TRUE;
+			cacheHit = TRUE;
+		}
 	}
 
 	BOOL iconChanged = FALSE;
@@ -1595,13 +1768,21 @@ static BOOL xf_tray_handle_state(xfContext* xfc, const WINDOW_ORDER_INFO* orderI
 		}
 	}
 
-	if (tray->mode == XF_TRAY_MODE_DIAGNOSTIC || created)
+	if ((tray->mode == XF_TRAY_MODE_DIAGNOSTIC) || created)
+	{
+		BOOL ownerKnown = FALSE;
+		UINT32 focusAlias = 0;
+		xf_tray_owner_diag(xfc, orderInfo->windowId, &ownerKnown, &focusAlias);
 		WLog_Print(xfc->log, WLOG_INFO,
-		           "tray: %s item=%" PRIu64 " version=%" PRIu32 " fields=0x%08" PRIx32
-		           " visible=%d icon=%s%s%ux%u active=%u",
-		           (create || created) ? "create" : "update", alias, version, orderInfo->fieldFlags,
-		           visible, hasIcon ? "yes " : "no ", sniUpdated ? "sni " : "", entryWidth,
-		           entryHeight, (unsigned)active);
+		           "tray: %s item=%" PRIu64 " pair=%" PRIu32 " owner=%" PRIu32
+		           " version=%" PRIu32 " versionSrc=%s fields=0x%08" PRIx32
+		           " visible=%d icon=%s%s%ux%u iconsrc=%s cachehit=%d ownerKnown=%d focus=%" PRIu32
+		           " active=%u",
+		           (create || created) ? "create" : "update", alias, pairAlias, ownerAlias, version,
+		           versionExplicit ? "explicit" : "default", orderInfo->fieldFlags, visible,
+		           hasIcon ? "yes " : "no ", sniUpdated ? "sni " : "", entryWidth, entryHeight,
+		           iconSource, cacheHit ? 1 : 0, ownerKnown ? 1 : 0, focusAlias, (unsigned)active);
+	}
 	return TRUE;
 }
 
@@ -1615,7 +1796,11 @@ static BOOL xf_tray_handle_delete(xfContext* xfc, const WINDOW_ORDER_INFO* order
 		return TRUE;
 
 	EnterCriticalSection(&tray->lock);
+	const UINT64 nowMs = winpr_GetTickCount64NS() / 1000000ULL;
 	UINT64 removed = 0;
+	UINT32 pairAlias = 0;
+	UINT32 ownerAlias = 0;
+	UINT64 lifetimeMs = 0;
 	for (size_t i = 0; i < tray->count; i++)
 	{
 		const struct xf_tray_entry* entry = &tray->entries[i];
@@ -1623,24 +1808,41 @@ static BOOL xf_tray_handle_delete(xfContext* xfc, const WINDOW_ORDER_INFO* order
 		    (entry->notifyIconId == orderInfo->notifyIconId))
 		{
 			removed = entry->key;
+			pairAlias = entry->pairAlias;
+			ownerAlias = entry->ownerAlias;
+			if (nowMs >= entry->createdAtMs)
+				lifetimeMs = nowMs - entry->createdAtMs;
 			xf_tray_remove_at_locked(tray, i);
 			tray->deleted++;
 			break;
 		}
 	}
+	if (!removed)
+	{
+		pairAlias = xf_tray_pair_alias_locked(tray, orderInfo->windowId, orderInfo->notifyIconId);
+		ownerAlias = xf_tray_owner_alias_locked(tray, orderInfo->windowId);
+	}
 	const size_t active = tray->count;
 	LeaveCriticalSection(&tray->lock);
 
+	BOOL ownerKnown = FALSE;
+	UINT32 focusAlias = 0;
+	xf_tray_owner_diag(xfc, orderInfo->windowId, &ownerKnown, &focusAlias);
+
 	if (removed)
 	{
-		WLog_Print(xfc->log, WLOG_INFO, "tray: delete item=%" PRIu64 " active=%u", removed,
+		WLog_Print(xfc->log, WLOG_INFO,
+		           "tray: delete item=%" PRIu64 " pair=%" PRIu32 " owner=%" PRIu32
+		           " lifetimeMs=%" PRIu64 " ownerKnown=%d focus=%" PRIu32 " active=%u",
+		           removed, pairAlias, ownerAlias, lifetimeMs, ownerKnown ? 1 : 0, focusAlias,
 		           (unsigned)active);
 	}
 	else
 	{
 		WLog_Print(xfc->log, WLOG_INFO,
-		           "tray: notify icon delete for unknown entry ignored (active=%u)",
-		           (unsigned)active);
+		           "tray: notify icon delete for unknown entry ignored pair=%" PRIu32
+		           " owner=%" PRIu32 " ownerKnown=%d focus=%" PRIu32 " active=%u",
+		           pairAlias, ownerAlias, ownerKnown ? 1 : 0, focusAlias, (unsigned)active);
 	}
 	return TRUE;
 }
@@ -1679,6 +1881,8 @@ void xf_tray_init(xfContext* xfc)
 	tray->xfc = xfc;
 	tray->mode = mode;
 	tray->nextKey = 1;
+	tray->nextPairAlias = 1;
+	tray->nextOwnerAlias = 1;
 	InitializeCriticalSection(&tray->lock);
 
 	if (mode == XF_TRAY_MODE_SESSION)
