@@ -1318,6 +1318,294 @@ static void xf_FixWindowCoordinates(xfContext* xfc, int* x, int* y, int* width, 
 	}
 }
 
+/* Opt-in lazy pixmap handling. Only explicit hidden large GFX helper windows are
+ * eligible: a pixmap is deferred before the first show/hide decision and may be
+ * reclaimed while such a window is not mapped. Main windows, IME-masked windows,
+ * menus/popups, legacy GDI and unclassified top-level windows keep the regular
+ * eager pixmap lifecycle. */
+#define XF_LAZY_PIXMAP_MIN_AREA (512ULL * 512ULL)
+
+static BOOL xf_LazyPixmap_Mode(const xfContext* xfc)
+{
+	if (!xfc || !xfc->perf.lazyPixmap)
+		return FALSE;
+
+	const rdpGdi* gdi = xfc->common.context.gdi;
+	return (gdi != nullptr) && (gdi->gfx != nullptr);
+}
+
+static BOOL xf_LazyPixmap_Large(const xfAppWindow* appWindow)
+{
+	if (!appWindow || (appWindow->width <= 0) || (appWindow->height <= 0))
+		return FALSE;
+
+	const UINT64 area = (UINT64)appWindow->width * (UINT64)appWindow->height;
+	return area >= XF_LAZY_PIXMAP_MIN_AREA;
+}
+
+static BOOL xf_LazyPixmap_ImeProtected(const xfContext* xfc, const xfAppWindow* appWindow)
+{
+	if (!appWindow)
+		return TRUE;
+	if (appWindow->ime.masked)
+		return TRUE;
+	if (appWindow->handle &&
+	    ((appWindow->handle == xfc->railplusImeDismissed) ||
+	     (appWindow->handle == xfc->railplusImeTarget)))
+		return TRUE;
+	return FALSE;
+}
+
+static BOOL xf_LazyPixmap_IsAuxiliary(const xfAppWindow* appWindow, BOOL suppressed)
+{
+	if (!appWindow || !appWindow->windowStyleKnown)
+		return FALSE;
+
+	if (appWindow->title && xf_Shadow_IsWeComMainTitle(appWindow->title))
+		return FALSE;
+
+	/* A confirmed WeCom shadow helper is the only override-redirect/menu-like
+	 * shape that is safe here; ordinary popups and temporary menus are skipped. */
+	if (suppressed || appWindow->shadowSuppressed)
+		return TRUE;
+
+	if (appWindow->override_redirect || ((appWindow->dwStyle & WS_CHILD) != 0))
+		return FALSE;
+
+	if (((appWindow->dwStyle & WS_POPUP) != 0) &&
+	    ((appWindow->dwExStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != 0))
+		return FALSE;
+
+	if (((appWindow->dwStyle & WS_POPUP) != 0) && ((appWindow->dwStyle & WS_SYSMENU) == 0) &&
+	    ((appWindow->dwExStyle & (WS_EX_DLGMODALFRAME | WS_EX_LAYERED)) == 0))
+		return FALSE;
+
+	const BOOL owned =
+	    (appWindow->ownerWindowId != 0) &&
+	    ((UINT64)appWindow->ownerWindowId != appWindow->windowId);
+	const BOOL tool =
+	    (appWindow->dwExStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+	return owned || tool;
+}
+
+static BOOL xf_LazyPixmap_HiddenState(const xfAppWindow* appWindow)
+{
+	if (!appWindow || !appWindow->windowStyleKnown)
+		return FALSE;
+	if (appWindow->shadowSuppressed)
+		return TRUE;
+	/* rail_state == WINDOW_HIDE is also the zero-initialized default: only trust
+	 * it after an explicit show/hide order. A new window with is_mapped == FALSE
+	 * is not hidden until MapNotify has actually been observed. */
+	if (appWindow->showStateKnown && (appWindow->rail_state == WINDOW_HIDE))
+		return TRUE;
+	return appWindow->everMapped && !appWindow->is_mapped;
+}
+
+static BOOL xf_LazyPixmap_Candidate(const xfContext* xfc, const xfAppWindow* appWindow,
+                                    BOOL hidden, BOOL suppressed)
+{
+	if (!xf_LazyPixmap_Mode(xfc) || !appWindow || !hidden)
+		return FALSE;
+	if (!xf_LazyPixmap_Large(appWindow))
+		return FALSE;
+	if (xf_LazyPixmap_ImeProtected(xfc, appWindow))
+		return FALSE;
+	if (appWindow->minimized || ((appWindow->dwStyle & WS_MINIMIZE) != 0) ||
+	    (appWindow->rail_state == WINDOW_SHOW_MINIMIZED))
+		return FALSE;
+	return xf_LazyPixmap_IsAuxiliary(appWindow, suppressed);
+}
+
+static BOOL xf_LazyPixmap_HasRedrawSource(xfContext* xfc, const xfAppWindow* appWindow)
+{
+	if (!xfc || !appWindow)
+		return FALSE;
+
+	rdpGdi* gdi = xfc->common.context.gdi;
+	if (!gdi || !gdi->gfx)
+		return FALSE;
+
+	/* Without a currently mapped GFX surface there is no reliable full redraw
+	 * source; conservatively keep any existing pixmap (e.g. after DeleteSurface). */
+	if (appWindow->surfaceId >= UINT16_MAX)
+		return FALSE;
+
+	RdpgfxClientContext* gfx = gdi->gfx;
+	/* Never block on the GFX mux while holding the X11/rail locks: the GFX
+	 * thread takes the mux first and the X11 lock second. */
+	if (!TryEnterCriticalSection(&gfx->mux))
+		return FALSE;
+
+	gdiGfxSurface* surface = gfx->GetSurfaceData(
+	    gfx, WINPR_ASSERTING_INT_CAST(UINT16, appWindow->surfaceId));
+	const BOOL ok =
+	    surface && surface->windowMapped && (surface->windowId == appWindow->windowId);
+	LeaveCriticalSection(&gfx->mux);
+	return ok;
+}
+
+static BOOL xf_LazyPixmap_CanHold(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden,
+                                  BOOL suppressed)
+{
+	if (!xf_LazyPixmap_Candidate(xfc, appWindow, hidden, suppressed))
+		return FALSE;
+	if ((appWindow->pixmap != 0) && !xf_LazyPixmap_HasRedrawSource(xfc, appWindow))
+		return FALSE;
+	return TRUE;
+}
+
+static void xf_AppWindowFreePixmap(xfContext* xfc, xfAppWindow* appWindow)
+{
+	if (!xfc || !appWindow)
+		return;
+	if (appWindow->pixmap != 0)
+	{
+		RP_PERF_COUNT(xfc, PIXMAP_FREE);
+		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
+		appWindow->pixmap = 0;
+	}
+}
+
+static void xf_LazyPixmap_Hold(xfContext* xfc, xfAppWindow* appWindow)
+{
+	if (!xfc || !appWindow)
+		return;
+
+	const UINT32 width = (appWindow->width > 0) ? (UINT32)appWindow->width : 0;
+	const UINT32 height = (appWindow->height > 0) ? (UINT32)appWindow->height : 0;
+	const BOOL hadPixmap = (appWindow->pixmap != 0);
+	const BOOL needsCreate =
+	    !hadPixmap &&
+	    (appWindow->pixmapCreatePending || !appWindow->pixmapLazyHeld ||
+	     (appWindow->pixmapWidth != width) || (appWindow->pixmapHeight != height));
+
+	if (hadPixmap)
+	{
+		xf_AppWindowFreePixmap(xfc, appWindow);
+		RP_PERF_COUNT(xfc, PIXMAP_RECLAIM);
+	}
+	else if (needsCreate)
+		RP_PERF_COUNT(xfc, PIXMAP_DEFER);
+
+	appWindow->pixmapWidth = width;
+	appWindow->pixmapHeight = height;
+	appWindow->pixmapCreatePending = FALSE;
+	appWindow->pixmapLazyHeld = TRUE;
+	appWindow->surfaceStale = TRUE;
+	xf_AppWindowDestroyImage(appWindow);
+}
+
+static BOOL xf_AppWindowAllocPixmap(xfContext* xfc, xfAppWindow* appWindow)
+{
+	if (!xfc || !appWindow)
+		return FALSE;
+
+	const UINT32 width = (appWindow->width > 0) ? (UINT32)appWindow->width : 0;
+	const UINT32 height = (appWindow->height > 0) ? (UINT32)appWindow->height : 0;
+
+	if ((appWindow->pixmap != 0) && (appWindow->pixmapWidth == width) &&
+	    (appWindow->pixmapHeight == height))
+	{
+		appWindow->pixmapCreatePending = FALSE;
+		appWindow->pixmapLazyHeld = FALSE;
+		return TRUE;
+	}
+
+	if (appWindow->pixmap != 0)
+		xf_AppWindowFreePixmap(xfc, appWindow);
+
+	appWindow->pixmapWidth = width;
+	appWindow->pixmapHeight = height;
+	xf_AppWindowDestroyImage(appWindow);
+
+	if ((width == 0) || (height == 0))
+	{
+		appWindow->pixmapWidth = 0;
+		appWindow->pixmapHeight = 0;
+		appWindow->pixmapCreatePending = FALSE;
+		appWindow->pixmapLazyHeld = FALSE;
+		appWindow->surfaceStale = TRUE;
+		return FALSE;
+	}
+
+	WINPR_ASSERT(xfc->depth != 0);
+	Pixmap pixmap = LogDynAndXCreatePixmap(
+	    xfc->log, xfc->display, xfc->drawable, width, height,
+	    WINPR_ASSERTING_INT_CAST(uint32_t, xfc->depth));
+	if (!pixmap)
+	{
+		appWindow->pixmap = 0;
+		appWindow->pixmapWidth = 0;
+		appWindow->pixmapHeight = 0;
+		appWindow->pixmapCreatePending = FALSE;
+		appWindow->pixmapLazyHeld = FALSE;
+		appWindow->surfaceStale = TRUE;
+		return FALSE;
+	}
+
+	RP_PERF_COUNT(xfc, PIXMAP_CREATE);
+	appWindow->pixmap = pixmap;
+	appWindow->pixmapCreatePending = FALSE;
+	appWindow->pixmapLazyHeld = FALSE;
+	/* The new pixmap has undefined content; the next paint must cover it fully. */
+	appWindow->surfaceStale = TRUE;
+	return TRUE;
+}
+
+BOOL xf_AppWindowEnsurePixmap(xfContext* xfc, xfAppWindow* appWindow)
+{
+	WINPR_ASSERT(xfc);
+	WINPR_ASSERT(appWindow);
+	return xf_AppWindowAllocPixmap(xfc, appWindow);
+}
+
+static BOOL xf_LazyPixmap_ShouldHoldCurrent(xfContext* xfc, xfAppWindow* appWindow)
+{
+	if (!xf_LazyPixmap_HiddenState(appWindow))
+		return FALSE;
+	return xf_LazyPixmap_CanHold(xfc, appWindow, TRUE, appWindow->shadowSuppressed);
+}
+
+void xf_AppWindowReclaimHiddenPixmap(xfContext* xfc, xfAppWindow* appWindow)
+{
+	if (!xfc || !appWindow)
+		return;
+	if (!xf_LazyPixmap_CanHold(xfc, appWindow, TRUE, appWindow->shadowSuppressed))
+		return;
+	xf_LazyPixmap_Hold(xfc, appWindow);
+}
+
+static void xf_LazyPixmap_PrepareState(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden,
+                                       BOOL suppressed)
+{
+	if (!xfc || !appWindow)
+		return;
+
+	if (!xfc->perf.lazyPixmap)
+	{
+		if (appWindow->pixmapCreatePending || appWindow->pixmapLazyHeld)
+		{
+			appWindow->pixmapCreatePending = FALSE;
+			(void)xf_AppWindowEnsurePixmap(xfc, appWindow);
+		}
+		return;
+	}
+
+	if (xf_LazyPixmap_CanHold(xfc, appWindow, hidden, suppressed))
+	{
+		xf_LazyPixmap_Hold(xfc, appWindow);
+		return;
+	}
+
+	if (appWindow->pixmapCreatePending || appWindow->pixmapLazyHeld ||
+	    (!hidden && (appWindow->pixmap == 0)))
+	{
+		appWindow->pixmapCreatePending = FALSE;
+		(void)xf_AppWindowEnsurePixmap(xfc, appWindow);
+	}
+}
+
 BOOL xf_AppWindowInit(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden)
 {
 	BOOL redraw = FALSE;
@@ -1383,6 +1671,10 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->rail_ignore_configure = FALSE;
 	appWindow->rail_fullscreen_normalizing = FALSE;
 	appWindow->lastWndSizeUpdate = 0;
+	appWindow->pixmapCreatePending = FALSE;
+	appWindow->pixmapLazyHeld = FALSE;
+	appWindow->showStateKnown = FALSE;
+	appWindow->everMapped = FALSE;
 
 	WINPR_ASSERT(xfc->depth != 0);
 	appWindow->handle = LogDynAndXCreateWindow(
@@ -1402,7 +1694,15 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->gc =
 	    LogDynAndXCreateGC(xfc->log, xfc->display, appWindow->handle, GCGraphicsExposures, &gcv);
 
-	if (!xf_AppWindowResize(xfc, appWindow))
+	/* With lazy pixmap the first allocation is resolved once the first show/hide
+	 * order is known in xf_ShowWindow(); never classify a new window as hidden
+	 * from its zero-initialized state. */
+	if (xf_LazyPixmap_Mode(xfc) && xf_LazyPixmap_Large(appWindow))
+	{
+		appWindow->pixmapCreatePending = TRUE;
+		appWindow->surfaceStale = TRUE;
+	}
+	else if (!xf_AppWindowResize(xfc, appWindow))
 		return FALSE;
 
 	class_hints = XAllocClassHint();
@@ -1589,6 +1889,9 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 	const BOOL suppress = xf_Shadow_ShouldSuppress(xfc, appWindow);
 	const BOOL wasSuppressed = appWindow->shadowSuppressed;
+	const BOOL lazyHidden = (state == WINDOW_HIDE) || suppress;
+
+	xf_LazyPixmap_PrepareState(xfc, appWindow, lazyHidden, suppress);
 
 	switch (state)
 	{
@@ -1672,6 +1975,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 	/* Save the current rail state of this window */
 	appWindow->rail_state = state;
+	appWindow->showStateKnown = TRUE;
 	appWindow->shadowSuppressed = suppress;
 	if (suppress && (state != WINDOW_HIDE))
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
@@ -1801,6 +2105,9 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	if ((width <= 0) || (height <= 0))
 		return FALSE;
 
+	if ((appWindow->pixmap == 0) || (appWindow->gc == nullptr))
+		return FALSE;
+
 	if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 	{
 		RP_PERF_BLIT(xfc, PUT, width, height, appWindow);
@@ -1842,12 +2149,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 	if (appWindow->gc)
 		LogDynAndXFreeGC(xfc->log, xfc->display, appWindow->gc);
 
-	if (appWindow->pixmap)
-	{
-		RP_PERF_COUNT(xfc, PIXMAP_FREE);
-		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
-	}
-
+	xf_AppWindowFreePixmap(xfc, appWindow);
 	xf_AppWindowDestroyImage(appWindow);
 
 	if (appWindow->handle)
@@ -1956,6 +2258,19 @@ static UINT xf_apply_surface(xfContext* xfc, gdiGfxSurface* surface, BOOL alread
 		appWindow->surfaceStale = TRUE;
 		region16_clear(&surface->invalidRegion);
 		xf_rail_return_window(appWindow, alreadyLocked, keepX11Lock);
+		return CHANNEL_RC_OK;
+	}
+
+	/* A lazy/deferred window has no backing pixmap yet (or a previous
+	 * allocation failed). Never paint into pixmap 0; retry allocation here and
+	 * force a full surface repaint through surfaceStale on success. */
+	if (!xf_AppWindowEnsurePixmap(xfc, appWindow))
+	{
+		appWindow->surfaceStale = TRUE;
+		region16_clear(&surface->invalidRegion);
+		xf_rail_return_window(appWindow, alreadyLocked, keepX11Lock);
+		RP_PERF_COUNT(xfc, FLUSH);
+		LogDynAndXFlush(xfc->log, xfc->display);
 		return CHANNEL_RC_OK;
 	}
 
@@ -2156,26 +2471,13 @@ BOOL xf_AppWindowResize(xfContext* xfc, xfAppWindow* appWindow)
 	    (appWindow->pixmapHeight == height))
 		return TRUE;
 
-	if (appWindow->pixmap != 0)
+	if (xf_LazyPixmap_ShouldHoldCurrent(xfc, appWindow))
 	{
-		RP_PERF_COUNT(xfc, PIXMAP_FREE);
-		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
+		xf_LazyPixmap_Hold(xfc, appWindow);
+		return TRUE;
 	}
 
-	WINPR_ASSERT(xfc->depth != 0);
-	RP_PERF_COUNT(xfc, PIXMAP_CREATE);
-	appWindow->pixmap = LogDynAndXCreatePixmap(xfc->log, xfc->display, xfc->drawable, width, height,
-	                                           WINPR_ASSERTING_INT_CAST(uint32_t, xfc->depth));
-	appWindow->pixmapWidth = width;
-	appWindow->pixmapHeight = height;
-	xf_AppWindowDestroyImage(appWindow);
-
-	/* The new pixmap has undefined content, the next paint from the surface has to cover the
-	 * whole window. */
-	if (appWindow->surfaceId < UINT16_MAX)
-		appWindow->surfaceStale = TRUE;
-
-	return appWindow->pixmap != 0;
+	return xf_AppWindowAllocPixmap(xfc, appWindow);
 }
 
 void xf_XSetTransientForHint(xfContext* xfc, xfAppWindow* window)

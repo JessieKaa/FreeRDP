@@ -137,6 +137,8 @@ BOOL xf_AppWindowRepaintFromSurface(xfContext* xfc, UINT64 windowId, UINT32 surf
                                     BOOL alreadyLocked, BOOL keepX11Lock);
 
 void xf_AppWindowDestroyImage(xfAppWindow* appWindow);
+BOOL xf_AppWindowEnsurePixmap(xfContext* xfc, xfAppWindow* appWindow);
+void xf_AppWindowReclaimHiddenPixmap(xfContext* xfc, xfAppWindow* appWindow);
 void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow);
 void xf_SetWindowMinMaxInfo(xfContext* xfc, xfAppWindow* appWindow, int maxWidth, int maxHeight,
                             int maxPosX, int maxPosY, int minTrackWidth, int minTrackHeight,

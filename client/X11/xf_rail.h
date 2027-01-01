@@ -137,6 +137,13 @@ struct xf_app_window
 	Pixmap pixmap;
 	UINT32 pixmapWidth;
 	UINT32 pixmapHeight;
+	/* Opt-in lazy pixmap state (xfc->perf.lazyPixmap): the initial allocation is
+	 * resolved once the first show/hide state is known, and hidden large helper
+	 * windows may stay without a backing pixmap until they are mapped again. */
+	BOOL pixmapCreatePending;
+	BOOL pixmapLazyHeld;
+	BOOL showStateKnown;
+	BOOL everMapped;
 	XImage* image;
 };
 typedef struct xf_app_window xfAppWindow;

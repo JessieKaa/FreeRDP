@@ -1446,8 +1446,15 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			 */
 			// xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 			appWindow->is_mapped = TRUE;
+			appWindow->everMapped = TRUE;
+			appWindow->pixmapCreatePending = FALSE;
 			xf_Shadow_Reevaluate(xfc);
 			xf_ime_reevaluate_locked(xfc);
+			if (appWindow->pixmap == 0)
+			{
+				if (!xf_AppWindowEnsurePixmap(xfc, appWindow))
+					appWindow->surfaceStale = TRUE;
+			}
 			if (appWindow->surfaceStale)
 			{
 				const UINT64 windowId = appWindow->windowId;
@@ -1482,6 +1489,7 @@ static BOOL xf_event_UnmapNotify(xfContext* xfc, const XUnmapEvent* event, BOOL 
 		if (appWindow)
 		{
 			appWindow->is_mapped = FALSE;
+			xf_AppWindowReclaimHiddenPixmap(xfc, appWindow);
 			xf_ime_reevaluate_locked(xfc);
 		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
