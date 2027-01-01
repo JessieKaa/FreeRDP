@@ -1,6 +1,33 @@
-# RailPlus 3.35.1-rp6（X11 试验版）
+# RailPlus 3.35.1-rp7（X11 性能分析版）
 
 [版本变更记录、已知限制与资源基线](CHANGELOG.md)
+
+`railplus/rp7` 从 rp6 `52bbeab` 分出，保留托盘、候选框、边框和绘制行为。运行源码根目录的 `railplus/build.sh` 和 `railplus/test.sh`，默认使用 `~/application/freerdp-railplus/build-rp7` 和 `releases/3.35.1-rp7`。本机入口 `wecom-rp7` 链接到 `rp7/railplus/launcher/wecom-rp7`。启动器直接指定版本，独立于 `current`。
+
+正常断开旧连接后，在桌面终端运行下列一条命令。保持单个连接，回退时正常断开再运行 `~/application/freerdp-railplus/wecom-rp6`。
+
+```sh
+RAILPLUS_PERF=1 ~/application/freerdp-railplus/wecom-rp7
+```
+
+省略 `RAILPLUS_PERF=1` 默认关闭性能统计。启用时，连接成功后约每 10 秒在 INFO 日志打印一行 `RAILPLUS_PERF ms=...`。按实际区间统计，自动重连重新开始；不足一个区间的尾段不输出。使用已有事件循环、原子计数和内存中的窗口表，不启动采样线程，不请求窗口内容。只分享性能汇总行，不要提供完整日志或登录信息。
+
+| 字段 | 如何理解 |
+| --- | --- |
+| `ms` | 本次实际时长（毫秒）。每秒速率 = 区间计数 × 1000 / ms。 |
+| `mapped` / `hidden` | 汇总时已映射和未映射的 RAIL 窗口数。透明遮蔽的候选窗仍可处于已映射状态。 |
+| `pixmaps` / `est_bytes` / `hidden_bytes` | RAIL 窗口后备 Pixmap 数量和按宽高、X11 存储位数及行对齐估算的字节数，后者仅统计未映射窗口。缺少格式时字节估算为 0。与 XRes 全客户端归属、物理内存及显存口径不同。 |
+| `alloc` / `free` / `skip_hidden` | Pixmap 创建/释放调用次数、对未映射窗口跳过的 GFX 更新次数。 |
+| `create` / `update` / `delete` | 收到的 RAIL 窗口订单数，不含 NotifyIcon。 |
+| `events` / `sync` / `flush` / `property` | X11 事件及主要窗口、绘制、IME 路径中显式的 XSync、XFlush 和 XChangeProperty 次数，不覆盖剪贴板等所有 Xlib 调用。 |
+| `put` / `copy`、`*_px`、`*_large` | XPutImage 上传和 XCopyArea 复制的次数、累计请求像素数、单次达到目标面积 75% 的次数。包含重复区域，两类像素不可相加当作帧数。 |
+| `hidden_put_px` / `hidden_copy_px` | 上述像素中目标为未映射 RAIL 窗口的部分。 |
+| `icons` / `dedup` / `icon_write` | 窗口图标更新、去重跳过、实际发起的属性写入次数。 |
+| `ime` / `ime_us` / `shadow` / `shadow_us` | 候选窗评估/选择及阴影窗口表扫描次数、各自累计墙钟耗时（微秒），含等待时间，不代表 CPU 占用。 |
+
+建议分别记录后台静置、前台静置、连续输入、滚动和拖动缩放，每种场景至少 30 秒。对齐时间戳与 `pidstat` 的 Xorg、Cinnamon、xfreerdp3 和 Windows VM 数据。重点区分“隐藏缓冲占空间”和“未映射时仍绘制”，以及事件数与同步调用的关系。诊断数据用于确定后续优化优先级。
+
+## 以下为 rp6 基线说明
 
 工作树 `railplus/rp6` 使用 `build-rp6` 和 `releases/3.35.1-rp6`，运行 `railplus/build.sh`、`railplus/test.sh`。手动结束旧版连接后执行 `~/application/freerdp-railplus/wecom-rp6`，需要回退时正常退出后用 `wecom-rp5`。托盘、边框保持 rp5 行为。
 

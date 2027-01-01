@@ -25,13 +25,15 @@ void xf_perf_begin(xfContext* xfc, UINT64 now)
 }
 
 void xf_perf_blit(xfPerf* perf, xfPerfMetric kind, UINT32 width, UINT32 height,
-                  UINT32 windowWidth, UINT32 windowHeight)
+                  UINT32 windowWidth, UINT32 windowHeight, BOOL mapped)
 {
 	const BOOL put = kind == XF_PERF_PUT;
 	const UINT64 area = (UINT64)width * height;
 	const UINT64 window = (UINT64)windowWidth * windowHeight;
 	xf_perf_add(perf, kind, 1);
 	xf_perf_add(perf, put ? XF_PERF_PUT_PIXELS : XF_PERF_COPY_PIXELS, area);
+	if (!mapped)
+		xf_perf_add(perf, put ? XF_PERF_HIDDEN_PUT_PIXELS : XF_PERF_HIDDEN_COPY_PIXELS, area);
 	/* Per-call threshold, not a frame rate. Avoid multiplication overflow. */
 	if (window && area >= window - window / 4)
 		xf_perf_add(perf, put ? XF_PERF_PUT_LARGE : XF_PERF_COPY_LARGE, 1);
@@ -112,6 +114,7 @@ DWORD xf_perf_poll(xfContext* xfc, DWORD timeout)
 		           " events=%" PRIu64 " flush=%" PRIu64 " sync=%" PRIu64 " property=%" PRIu64
 		           " put=%" PRIu64 " put_px=%" PRIu64 " put_large=%" PRIu64
 		           " copy=%" PRIu64 " copy_px=%" PRIu64 " copy_large=%" PRIu64
+		           " hidden_put_px=%" PRIu64 " hidden_copy_px=%" PRIu64
 		           " icons=%" PRIu64 " dedup=%" PRIu64 " icon_write=%" PRIu64
 		           " ime=%" PRIu64 " ime_us=%" PRIu64 " shadow=%" PRIu64 " shadow_us=%" PRIu64,
 		           s.elapsedMs, s.mapped, s.hidden, s.pixmaps, s.bytes, s.hiddenBytes,
@@ -120,6 +123,7 @@ DWORD xf_perf_poll(xfContext* xfc, DWORD timeout)
 		           c[XF_PERF_XEVENT], c[XF_PERF_FLUSH], c[XF_PERF_SYNC], c[XF_PERF_PROPERTY],
 		           c[XF_PERF_PUT], c[XF_PERF_PUT_PIXELS], c[XF_PERF_PUT_LARGE],
 		           c[XF_PERF_COPY], c[XF_PERF_COPY_PIXELS], c[XF_PERF_COPY_LARGE],
+		           c[XF_PERF_HIDDEN_PUT_PIXELS], c[XF_PERF_HIDDEN_COPY_PIXELS],
 		           c[XF_PERF_ICON_UPDATE], c[XF_PERF_ICON_DEDUP], c[XF_PERF_ICON_WRITE],
 		           c[XF_PERF_IME], c[XF_PERF_IME_NS] / 1000, c[XF_PERF_SHADOW], c[XF_PERF_SHADOW_NS] / 1000);
 	}

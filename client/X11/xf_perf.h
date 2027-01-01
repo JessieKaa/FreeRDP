@@ -15,6 +15,7 @@ typedef enum
 	XF_PERF_PIXMAP_CREATE, XF_PERF_PIXMAP_FREE, XF_PERF_SKIP_HIDDEN,
 	XF_PERF_PUT, XF_PERF_PUT_PIXELS, XF_PERF_PUT_LARGE,
 	XF_PERF_COPY, XF_PERF_COPY_PIXELS, XF_PERF_COPY_LARGE,
+	XF_PERF_HIDDEN_PUT_PIXELS, XF_PERF_HIDDEN_COPY_PIXELS,
 	XF_PERF_ICON_UPDATE, XF_PERF_ICON_DEDUP, XF_PERF_ICON_WRITE,
 	XF_PERF_SHADOW, XF_PERF_SHADOW_NS, XF_PERF_IME, XF_PERF_IME_NS,
 	XF_PERF_COUNT
@@ -40,7 +41,7 @@ void xf_perf_begin(xfContext* xfc, UINT64 now);
 BOOL xf_perf_sample(xfContext* xfc, UINT64 now, xfPerfSample* sample);
 DWORD xf_perf_poll(xfContext* xfc, DWORD timeout);
 void xf_perf_blit(xfPerf* perf, xfPerfMetric kind, UINT32 width, UINT32 height,
-                  UINT32 windowWidth, UINT32 windowHeight);
+                  UINT32 windowWidth, UINT32 windowHeight, BOOL mapped);
 
 static inline void xf_perf_add(xfPerf* perf, xfPerfMetric metric, UINT64 value)
 {
@@ -61,7 +62,7 @@ static inline void xf_perf_add(xfPerf* perf, xfPerfMetric metric, UINT64 value)
 } while (0)
 #define RP_PERF_BLIT(ctx, kind, w, h, win) do { \
 	if ((ctx)->perf.enabled) xf_perf_blit(&(ctx)->perf, XF_PERF_##kind, (UINT32)(w), (UINT32)(h), \
-	                                      (UINT32)(win)->width, (UINT32)(win)->height); \
+	                                      (UINT32)(win)->width, (UINT32)(win)->height, (win)->is_mapped); \
 } while (0)
 
 #endif

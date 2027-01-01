@@ -12,6 +12,7 @@ BINARY = Path.home() / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfr
 def start(binary, argv, env):
     for name in ('TRAY', 'FOCUS', 'SHADOW', 'IME', 'RESTORE'):
         print(f'RAILPLUS_{name}={env["RAILPLUS_" + name]}', flush=True)
+    print('RAILPLUS_PERF=' + ('1' if env.get('RAILPLUS_PERF') == '1' else '0'), flush=True)
     print(f'RailPlus rp7: {binary}', flush=True)
     os.execve(binary, argv + ['/u:kai', '/wm-class:wxwork', '+auto-reconnect',
                               '+dynamic-resolution'], env)

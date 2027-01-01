@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <winpr/synch.h>
 #include "xfreerdp.h"
+#include "xf_ime.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "perf check failed: %s\n", #expr); return 1; } } while (0)
 
@@ -46,8 +47,12 @@ int main(void)
 	RP_PERF_BLIT(&xfc, PUT, 75, 80, &visible);
 	RP_PERF_BLIT(&xfc, COPY, 74, 80, &visible);
 	RP_PERF_COUNT(&xfc, ICON_DEDUP);
-	const UINT64 start = RP_PERF_START(&xfc);
-	RP_PERF_END(&xfc, IME, start);
+	CHECK(setenv("RAILPLUS_SHADOW", "wecom", 1) == 0);
+	xfc.railplusImeEnabled = xfc.railplusImeExternal = TRUE;
+	xf_AppWindowsLock(&xfc, FALSE);
+	xf_Shadow_Reevaluate(&xfc);
+	xf_ime_reevaluate_locked(&xfc);
+	xf_AppWindowsUnlock(&xfc, FALSE);
 	HANDLE worker = CreateThread(NULL, 0, count_events, &xfc, 0, NULL);
 	CHECK(worker);
 	count_events(&xfc);
@@ -58,11 +63,14 @@ int main(void)
 	CHECK(s.counts[XF_PERF_PUT_PIXELS] == 6000 && s.counts[XF_PERF_COPY_PIXELS] == 5920);
 	CHECK(s.counts[XF_PERF_PUT_LARGE] == 1 && s.counts[XF_PERF_COPY_LARGE] == 0);
 	CHECK(s.counts[XF_PERF_ICON_DEDUP] == 1 && s.counts[XF_PERF_IME] == 1);
+	CHECK(s.counts[XF_PERF_SHADOW] == 1 && s.counts[XF_PERF_HIDDEN_PUT_PIXELS] == 0);
 	const UINT64 first = s.counts[XF_PERF_XEVENT];
+	RP_PERF_BLIT(&xfc, COPY, 3, 2, &hidden);
 	CHECK(WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0);
 	CloseHandle(worker);
 	CHECK(xf_perf_sample(&xfc, 21000, &s));
 	CHECK(first + s.counts[XF_PERF_XEVENT] == 20000 && s.counts[XF_PERF_PUT] == 0);
+	CHECK(s.counts[XF_PERF_HIDDEN_COPY_PIXELS] == 6 && s.counts[XF_PERF_COPY_PIXELS] == 6);
 	RP_PERF_COUNT(&xfc, FLUSH);
 	xf_perf_begin(&xfc, 30000);
 	CHECK(xf_perf_sample(&xfc, 42000, &s) && s.counts[XF_PERF_FLUSH] == 0 && s.elapsedMs == 12000);

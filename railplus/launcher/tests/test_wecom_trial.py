@@ -18,7 +18,8 @@ class TestTrial(unittest.TestCase):
             client = Path(home) / 'application/freerdp-railplus/releases/3.35.1-rp7/bin/xfreerdp3'
             client.parent.mkdir(parents=True)
             client.touch(mode=0o700)
-            settings = {'HOME': home, 'RAILPLUS_LAUNCHER_STATE_DIR': home, 'RAILPLUS_TRAY': 'off'}
+            settings = {'HOME': home, 'RAILPLUS_LAUNCHER_STATE_DIR': home, 'RAILPLUS_TRAY': 'off',
+                        'RAILPLUS_PERF': '1'}
             with patch.dict(os.environ, settings), patch.object(sys, 'argv', ['wecom-rp7']), \
                  patch.object(cli, 'find_active_connections', return_value=[]) as probe, \
                  patch('os.execve') as execute, self.assertRaises(SystemExit) as stop:
@@ -32,6 +33,7 @@ class TestTrial(unittest.TestCase):
                              ['session', 'sync', 'wecom'])
             self.assertEqual(env['RAILPLUS_IME'], 'wecom')
             self.assertEqual(env['RAILPLUS_RESTORE'], 'wecom')
+            self.assertEqual(env['RAILPLUS_PERF'], '1')
             self.assertTrue({'/wm-class:wxwork', '+auto-reconnect', '+dynamic-resolution',
                              '/sound', '/microphone', '/clipboard', '/gdi:sw'}.issubset(args))
             self.assertFalse(any(arg.startswith(('/p:', '/cert:ignore')) for arg in args))
