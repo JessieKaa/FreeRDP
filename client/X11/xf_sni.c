@@ -28,8 +28,8 @@
 #define WATCHER_IFACE "org.kde.StatusNotifierWatcher"
 
 #define SNI_CLICK_QUEUE_CAPACITY 64u
-#define SNI_MAX_DIMENSION 8192u
-#define SNI_MAX_PIXELS (16u * 1024u * 1024u)
+#define SNI_MAX_DIMENSION 256u
+#define SNI_MAX_PIXELS (256u * 256u)
 #define SNI_RETRY_INTERVAL_MS 2000u
 #define SNI_TEARDOWN_WAIT_US 300000
 
@@ -260,6 +260,18 @@ static GSourceFuncs cmd_source_funcs = { cmd_source_prepare, cmd_source_check, c
 static void sni_enqueue(xfSni* sni, xfSniCmd* cmd)
 {
 	g_mutex_lock(&sni->lock);
+	/* Keys are generation-specific. Only the most recent snapshot matters. */
+	for (GList* link = sni->cmds.tail; link; link = link->prev)
+	{
+		xfSniCmd* pending = link->data;
+		if (pending->key == cmd->key)
+		{
+			g_queue_delete_link(&sni->cmds, link);
+			g_free(pending->pixels);
+			g_free(pending);
+			break;
+		}
+	}
 	g_queue_push_tail(&sni->cmds, cmd);
 	g_mutex_unlock(&sni->lock);
 	g_main_context_wakeup(sni->ctx);
@@ -944,7 +956,7 @@ static void sni_process_cmds(xfSni* sni)
 {
 	if (g_atomic_int_get(&sni->stop))
 		return;
-	for (;;)
+	for (unsigned i = 0; i < 32; i++)
 	{
 		g_mutex_lock(&sni->lock);
 		xfSniCmd* cmd = g_queue_pop_head(&sni->cmds);
@@ -974,7 +986,9 @@ static void sni_worker_cleanup(xfSni* sni)
 {
 	if (sni->retry_id)
 	{
-		g_source_remove(sni->retry_id);
+		GSource* retry = g_main_context_find_source_by_id(sni->ctx, sni->retry_id);
+		if (retry)
+			g_source_destroy(retry);
 		sni->retry_id = 0;
 	}
 	if (sni->watch_id)
@@ -1022,6 +1036,7 @@ static gpointer sni_worker(gpointer data)
 	sni_ensure_manager(sni);
 	while (!g_atomic_int_get(&sni->stop))
 		g_main_context_iteration(sni->ctx, TRUE);
+	g_source_destroy(sni->cmd_source);
 	sni_worker_cleanup(sni);
 	g_main_context_pop_thread_default(sni->ctx);
 	return NULL;
